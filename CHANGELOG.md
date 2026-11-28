@@ -19,6 +19,23 @@ change **additively**: consumers must ignore properties they do not know.
   reconstructs it (`pg_get_viewdef`, `pg_get_functiondef`, `pg_get_triggerdef`), under `views/`, `functions/`, `procedures/` and
   `triggers/`, one file per overload (`functions/{schema}.{name}({arguments}).sql` when a name has several); an extension's
   members and materialized views are left out, as the comparison leaves them alone. The desired-state format is `1.1`.
+- **PostgreSQL: a plan says when a change locks a busy table for as long as its rows take** (`SCHEMORPH110`, a warning). A
+  statement that holds ACCESS EXCLUSIVE (or SHARE / SHARE ROW EXCLUSIVE) on a table that already exists while it rewrites, scans
+  or indexes the rows — a column type change, `SET NOT NULL`, an added CHECK or foreign key, a stored generated column, an index
+  built inside the transaction — makes readers or writers wait until it ends. The plan named what each change does to the data,
+  not this. One warning per table names the statement and the lock, says whether `--online` moves the work after the commit,
+  and points at `--lock-timeout`. Catalog-only changes and new tables say nothing.
+
+### Fixed
+
+- **PostgreSQL: a table that calls a declared function applies to a database that does not hold the function yet.** A CHECK,
+  a column default, a generated column or an index expression calling a function from `functions/` failed with `42883` — first
+  in the comparison, which built the table without the function, and then in apply, where functions are defined after the
+  tables. The comparison now creates the declared functions before the tables, and apply creates a function a table statement
+  calls, when the database does not hold it with those argument types, right before that statement — together with the
+  declared functions its body calls. It is created with bodies unchecked, so it may read a table the same plan creates; the
+  definition stage then defines it again from the same file, checked, as before. In the plan this creation is part of the
+  calling table's statements; the function's own action is unchanged.
 
 ### Fixed
 

@@ -36,7 +36,21 @@ internal static class DdlSynthesizer
     /// withhold only itself instead of its whole table's change.
     /// </para>
     /// </summary>
-    public sealed record Statement(string ObjectName, string Sql, bool LosesData = false, bool Online = false);
+    public sealed record Statement(string ObjectName, string Sql, bool LosesData = false, bool Online = false)
+    {
+        /// <summary>
+        /// The lock this statement takes on a table that already exists, and the work proportional to its rows it
+        /// does under that lock — set only when both hold (see <see cref="Classify"/>); null for a statement that
+        /// only changes the catalog, runs after the commit, or acts on a table this plan creates.
+        /// </summary>
+        public HeldWork? Holds { get; init; }
+    }
+
+    /// <param name="Lock">The PostgreSQL lock mode, as the documentation names it.</param>
+    /// <param name="Work">What it does to the rows while it holds it — "rewrites the table", "scans every row", "builds an index".</param>
+    /// <param name="BlocksReads">Whether readers wait too (ACCESS EXCLUSIVE), or only writers.</param>
+    /// <param name="Online">Whether the online stage (<c>--online</c>) moves this work out of the transaction.</param>
+    public sealed record HeldWork(string Lock, string Work, bool BlocksReads, bool Online);
 
     /// <summary>
     /// <paramref name="online"/> plans the <c>online</c> stage (ADR-0009). Everything the apply's transaction
@@ -111,7 +125,7 @@ internal static class DdlSynthesizer
             }
         }
 
-        return
+        return Classify(
         [
             .. constraintDrops,
             .. indexDrops,
@@ -125,7 +139,50 @@ internal static class DdlSynthesizer
             // validation never waits behind a build it does not depend on being slower.
             .. (IEnumerable<Statement>?)onlineIndexes ?? [],
             .. (IEnumerable<Statement>?)onlineValidations ?? [],
-        ];
+        ], liveByName.Keys.ToHashSet(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Keeps the lock-and-work mark (<see cref="Statement.Holds"/>) only where it describes what a busy table goes
+    /// through: a transactional statement on a table that already exists. Each mark is set where the statement is
+    /// written (<see cref="Held"/>) — this synthesizer knows what kind each statement is when it writes it, so the
+    /// script is never read back. A statement on a table this plan creates holds its lock over no rows.
+    /// </summary>
+    private static IReadOnlyList<Statement> Classify(IReadOnlyList<Statement> statements, IReadOnlySet<string> existing)
+        => statements.Select(s => s.Holds is not null && (s.Online || !existing.Contains(s.ObjectName))
+            ? s with { Holds = null }
+            : s).ToList();
+
+    /// <summary>
+    /// The lock-and-work marks the statements here carry (PostgreSQL documentation: «Explicit Locking», ALTER TABLE,
+    /// CREATE INDEX).
+    /// </summary>
+    private static class Held
+    {
+        public static readonly HeldWork TypeChange = new(
+            "ACCESS EXCLUSIVE", "rewrites the table unless the types are binary-compatible", BlocksReads: true, Online: false);
+        public static readonly HeldWork Rewrite = new("ACCESS EXCLUSIVE", "rewrites the table", BlocksReads: true, Online: false);
+        public static readonly HeldWork NotNullScan = new("ACCESS EXCLUSIVE", "scans every row", BlocksReads: true, Online: false);
+        public static readonly HeldWork CheckScan = new("ACCESS EXCLUSIVE", "scans every row", BlocksReads: true, Online: true);
+        public static readonly HeldWork ForeignKeyScan = new("SHARE ROW EXCLUSIVE", "scans every row", BlocksReads: false, Online: true);
+        public static readonly HeldWork KeyIndex = new("ACCESS EXCLUSIVE", "builds an index", BlocksReads: true, Online: false);
+        public static readonly HeldWork Index = new("SHARE", "builds an index", BlocksReads: false, Online: true);
+
+        /// <summary>The mark of adding <paramref name="constraint"/> as written (not <c>NOT VALID</c>).</summary>
+        public static HeldWork? Of(PostgresConstraint constraint)
+        {
+            var d = constraint.Definition;
+            if (d.EndsWith(" NOT VALID", StringComparison.Ordinal)) return null;
+            if (d.StartsWith("CHECK", StringComparison.Ordinal)) return CheckScan;
+            if (d.StartsWith("FOREIGN KEY", StringComparison.Ordinal)) return ForeignKeyScan;
+            if (d.StartsWith("PRIMARY KEY", StringComparison.Ordinal) || d.StartsWith("UNIQUE", StringComparison.Ordinal)
+                || d.StartsWith("EXCLUDE", StringComparison.Ordinal)) return KeyIndex;
+            return null;
+        }
+
+        /// <summary>Adding <paramref name="column"/>: a stored generated column computes every row.</summary>
+        public static HeldWork? OfAdded(PostgresColumn column)
+            => column.GeneratedAs is not null && column.GeneratedKind == PostgresGeneratedKind.Stored ? Rewrite : null;
     }
 
     /// <summary>
@@ -211,13 +268,13 @@ internal static class DdlSynthesizer
     {
         var haveByName = have.Columns.ToDictionary(c => c.Name, StringComparer.Ordinal);
         var wantNames = want.Columns.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
-        void Add(string sql) => statements.Add(new Statement(want.Name, sql));
+        void Add(string sql, HeldWork? held = null) => statements.Add(new Statement(want.Name, sql) { Holds = held });
 
         foreach (var column in want.Columns)
         {
             if (!haveByName.TryGetValue(column.Name, out var existing))
             {
-                Add($"ALTER TABLE {qualified} ADD COLUMN {DesiredStateRenderer.RenderColumn(column)};");
+                Add($"ALTER TABLE {qualified} ADD COLUMN {DesiredStateRenderer.RenderColumn(column)};", Held.OfAdded(column));
                 continue;
             }
             if (column == existing) continue;
@@ -251,7 +308,7 @@ internal static class DdlSynthesizer
                 else
                 {
                     Add($"ALTER TABLE {qualified} DROP COLUMN {name};");
-                    Add($"ALTER TABLE {qualified} ADD COLUMN {DesiredStateRenderer.RenderColumn(column)};");
+                    Add($"ALTER TABLE {qualified} ADD COLUMN {DesiredStateRenderer.RenderColumn(column)};", Held.OfAdded(column));
                     continue;
                 }
             }
@@ -260,7 +317,7 @@ internal static class DdlSynthesizer
             {
                 // No USING clause: where the engine cannot cast, its own error
                 // is the honest outcome, not a guessed conversion.
-                Add($"ALTER TABLE {qualified} ALTER COLUMN {name} TYPE {column.DataType};");
+                Add($"ALTER TABLE {qualified} ALTER COLUMN {name} TYPE {column.DataType};", Held.TypeChange);
             }
             if (column.Default != existing.Default)
             {
@@ -270,9 +327,8 @@ internal static class DdlSynthesizer
             }
             if (column.NotNull != existing.NotNull)
             {
-                Add(column.NotNull
-                    ? $"ALTER TABLE {qualified} ALTER COLUMN {name} SET NOT NULL;"
-                    : $"ALTER TABLE {qualified} ALTER COLUMN {name} DROP NOT NULL;");
+                if (column.NotNull) Add($"ALTER TABLE {qualified} ALTER COLUMN {name} SET NOT NULL;", Held.NotNullScan);
+                else Add($"ALTER TABLE {qualified} ALTER COLUMN {name} DROP NOT NULL;");
             }
             if (column.Identity != existing.Identity || column.IdentityOptions != existing.IdentityOptions)
             {
@@ -447,7 +503,7 @@ internal static class DdlSynthesizer
     // from its ON clause, so it lands in the target schema by the search_path
     // the executor sets — the same contract the constraint definitions run under.
     private static Statement CreateIndex(string objectName, PostgresIndex index)
-        => new(objectName, $"{index.Definition.TrimEnd(';', ' ', '\r', '\n')};");
+        => new(objectName, $"{index.Definition.TrimEnd(';', ' ', '\r', '\n')};") { Holds = Held.Index };
 
     private static void AddConstraint(
         string objectName, string qualified, PostgresConstraint constraint,
@@ -471,7 +527,7 @@ internal static class DdlSynthesizer
         }
 
         target.Add(new Statement(objectName,
-            $"ALTER TABLE {qualified} ADD CONSTRAINT {name} {constraint.Definition};"));
+            $"ALTER TABLE {qualified} ADD CONSTRAINT {name} {constraint.Definition};") { Holds = Held.Of(constraint) });
     }
 
     private static string CreateTable(string qualified, PostgresTable table)

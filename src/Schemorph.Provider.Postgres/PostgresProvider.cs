@@ -504,6 +504,7 @@ public sealed class PostgresProvider : IDatabaseProvider
         // than handing anyone a plan the provider cannot carry out.
         var messages = (SynthesisGap(changes, statements) is { } gap ? new[] { gap } : Array.Empty<RawMessage>())
             .Concat(keptOverloads.Select(KeptOverloadWarning))
+            .Concat(LockWarnings(statements, online))
             .Concat(sameOverload.Select(names => new RawMessage("Error", "SCHEMORPH004",
                 $"{string.Join(" and ", names)} are one overload: the engine resolves their argument types to the " +
                 "same types, so two files define it. Keep one.")))
@@ -826,6 +827,32 @@ public sealed class PostgresProvider : IDatabaseProvider
     /// An overload the files no longer declare stays in the database because something other than a view
     /// in the target schema still uses it — the diff no longer describes the schema exactly, so it says so.
     /// </summary>
+    /// <summary>
+    /// <c>SCHEMORPH110</c>, one per table: the heaviest statement that holds a strong lock on a table that already
+    /// exists while it rewrites, scans or indexes its rows — a warning, never a
+    /// gate — nothing is lost; what it says is what a busy table goes through while the apply runs, and how to
+    /// shorten it.
+    /// </summary>
+    internal static IEnumerable<RawMessage> LockWarnings(IReadOnlyList<DdlSynthesizer.Statement> statements, bool online)
+        => statements
+            .Where(s => s.Holds is not null)
+            .GroupBy(s => s.ObjectName, StringComparer.Ordinal)
+            .OrderBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var heaviest = g.OrderByDescending(s => s.Holds!.BlocksReads)
+                    .ThenByDescending(s => s.Holds!.Work.StartsWith("rewrites", StringComparison.Ordinal))
+                    .First();
+                var held = heaviest.Holds!;
+                var waits = held.BlocksReads ? "reads and writes wait for it" : "writes wait for it";
+                var shorter = held.Online && !online
+                    ? " With --online this work moves after the commit, under a weaker lock."
+                    : held.Online ? "" : " There is no online form of this statement.";
+                return new RawMessage("Warning", "SCHEMORPH110",
+                    $"{g.Key}: `{heaviest.Sql.TrimEnd(';')}` {held.Work} under {held.Lock} — {waits} until it ends; " +
+                    $"the time grows with the table.{shorter} --lock-timeout bounds how long the apply waits for the lock itself.");
+            });
+
     private static RawMessage KeptOverloadWarning(PostgresLiveProgrammables.KeptOverload kept) => new("Warning", "SCHEMORPH018",
         $"{kept.Signature} is no longer declared — its file declares other arguments — but is kept, because " +
         $"{string.Join(", ", kept.Dependents)} still uses it and would refuse the drop (2BP01). " +
