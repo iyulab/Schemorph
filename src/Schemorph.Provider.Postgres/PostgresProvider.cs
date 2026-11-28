@@ -207,10 +207,11 @@ public sealed class PostgresProvider : IDatabaseProvider
         var (desired, live) = MaskExclusions(
             compared.Snapshots.Desired, compared.Snapshots.Live, excluded, withoutDestructive);
         var includedNames = included.Select(c => c.ObjectName).ToHashSet(StringComparer.Ordinal);
-        IReadOnlyList<DdlSynthesizer.Statement> statements =
-            [.. DropStatements(compared.Undeclared.Where(u => includedNames.Contains(u.ObjectName)),
-                    compared.ViewsDroppedFirst, compared.ViewReads, TargetSchemaOf(request.ConnectionString)),
-             .. DdlSynthesizer.Synthesize(TargetSchemaOf(request.ConnectionString), desired, live, request.Online)];
+        IReadOnlyList<DdlSynthesizer.Statement> statements = WithPrerequisites(
+            DropStatements(compared.Undeclared.Where(u => includedNames.Contains(u.ObjectName)),
+                compared.ViewsDroppedFirst, compared.ViewReads, TargetSchemaOf(request.ConnectionString)).ToList(),
+            compared.Prerequisites,
+            DdlSynthesizer.Synthesize(TargetSchemaOf(request.ConnectionString), desired, live, request.Online));
 
         // Masking removes work, so it can also remove the statement an included
         // change needed — the pairing has to be re-checked against what will
@@ -427,7 +428,8 @@ public sealed class PostgresProvider : IDatabaseProvider
         IReadOnlyList<string> TablesWithColumnChanges,
         IReadOnlyList<PostgresLiveProgrammables.Undeclared> Undeclared,
         IReadOnlyList<string> ViewsDroppedFirst,
-        IReadOnlyList<PostgresLiveProgrammables.ViewRead> ViewReads)
+        IReadOnlyList<PostgresLiveProgrammables.ViewRead> ViewReads,
+        IReadOnlyList<PrerequisiteFunctions.Prerequisite> Prerequisites)
     {
         /// <summary>The online stage's statements, in the order they run; empty unless it was requested.</summary>
         public IReadOnlyList<OnlineStep> OnlineSteps { get; init; } = Array.Empty<OnlineStep>();
@@ -446,10 +448,12 @@ public sealed class PostgresProvider : IDatabaseProvider
         var state = PostgresDesiredState.From(desiredState);
         var schema = TargetSchemaOf(connectionString);
 
+        var declaredObjects = PostgresProgrammables.Analyze(state.ProgrammableFiles).Objects;
         IReadOnlyList<PostgresTable> desired;
+        ShadowSchema.Applied called;
         await using (var shadow = await ShadowSchema.CreateAsync(connectionString, cancellationToken))
         {
-            await shadow.ApplyAsync(state.ModelTexts, sourceSchema: schema, cancellationToken);
+            called = await shadow.ApplyAsync(state.ModelTexts, sourceSchema: schema, cancellationToken, declaredObjects);
             desired = await CatalogReader.ReadTablesAsync(
                 connectionString, shadow.Name, normalizeSameSchemaReferences: true, cancellationToken,
                 resolvedAlsoIn: schema);
@@ -464,7 +468,6 @@ public sealed class PostgresProvider : IDatabaseProvider
         // the live catalog against the files can see that. Deleting the file is how the
         // desired state says "drop it" (what the SQL Server provider's engine does for
         // every object not in source), so each one becomes a Delete, dropped first.
-        var declaredObjects = PostgresProgrammables.Analyze(state.ProgrammableFiles).Objects;
         var declared = declaredObjects.Select(o => o.ObjectName).ToHashSet(StringComparer.Ordinal);
         var declaredRoutines = PostgresProgrammables.DeclaredRoutinesOf(declaredObjects);
         var (undeclared, keptOverloads, sameOverload) = await PostgresLiveProgrammables.ReadUndeclaredAsync(
@@ -484,9 +487,12 @@ public sealed class PostgresProvider : IDatabaseProvider
         IReadOnlyList<RawChange> changes =
             [.. undeclared.Select(u => new RawChange("Delete", u.ObjectType, u.ObjectName)),
              .. SnapshotComparer.Compare(desired, live)];
-        IReadOnlyList<DdlSynthesizer.Statement> statements =
-            [.. DropStatements(undeclared, viewsDroppedFirst, viewReads, schema),
-             .. DdlSynthesizer.Synthesize(schema, desired, live, online)];
+        var prerequisites = await PrerequisiteFunctions.ReadAsync(
+            connectionString, schema, called, declaredObjects, cancellationToken, session);
+        IReadOnlyList<DdlSynthesizer.Statement> statements = WithPrerequisites(
+            DropStatements(undeclared, viewsDroppedFirst, viewReads, schema).ToList(),
+            prerequisites,
+            DdlSynthesizer.Synthesize(schema, desired, live, online));
         // The reviewed script is the transactional one - the online statements are listed beside it, not in
         // it, so the text that is "one transaction" never contains a statement that cannot be in one.
         var transactional = statements.Where(s => !s.Online).ToList();
@@ -506,7 +512,7 @@ public sealed class PostgresProvider : IDatabaseProvider
         return new Compared(changes, new Snapshots(desired, live), updateScript,
             AttributeStatements(statements, desired, live), messages,
             SnapshotComparer.TablesWithColumnChanges(desired, live), undeclared,
-            viewsDroppedFirst, viewReads)
+            viewsDroppedFirst, viewReads, prerequisites)
         {
             OnlineSteps = statements.Where(s => s.Online).Select(s => new OnlineStep(s.ObjectName, s.Sql)).ToList(),
         };
@@ -580,6 +586,29 @@ public sealed class PostgresProvider : IDatabaseProvider
     /// declared view reading an undeclared one that the same change drops is gone already
     /// if anything else removed it.
     /// </summary>
+    /// <summary>
+    /// The declarative statements in the order they run: the drops, then the declared functions a table
+    /// statement calls that the database does not hold yet (see <see cref="PrerequisiteFunctions"/>), then the
+    /// table statements. Each such function is carried by the first calling table that has a statement here —
+    /// it is created on that table's way, so a table whose change is left out of the apply does not take it
+    /// along, and one with no statement at all needs none.
+    /// </summary>
+    private static IReadOnlyList<DdlSynthesizer.Statement> WithPrerequisites(
+        IReadOnlyList<DdlSynthesizer.Statement> drops,
+        IReadOnlyList<PrerequisiteFunctions.Prerequisite> prerequisites,
+        IReadOnlyList<DdlSynthesizer.Statement> tables)
+    {
+        if (prerequisites.Count == 0) return [.. drops, .. tables];
+
+        var carried = tables.Select(t => t.ObjectName).ToHashSet(StringComparer.Ordinal);
+        var creates = prerequisites
+            .Select(p => (p, Table: p.CallingTables.FirstOrDefault(carried.Contains)))
+            .Where(x => x.Table is not null)
+            .Select(x => new DdlSynthesizer.Statement(x.Table!, x.p.Sql))
+            .ToList();
+        return [.. drops, .. creates, .. tables];
+    }
+
     private static IEnumerable<DdlSynthesizer.Statement> DropStatements(
         IEnumerable<PostgresLiveProgrammables.Undeclared> undeclared,
         IReadOnlyList<string> viewsDroppedFirst,

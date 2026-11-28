@@ -80,7 +80,7 @@ internal static class ViewRedefinePlanner
         if (existingLive.Count == 0) return analysis with { Objects = refined, Messages = messages };
 
         await using var shadow = await ShadowSchema.CreateAsync(connectionString, cancellationToken);
-        await shadow.ApplyAsync(desiredModelTexts, sourceSchema: schema, cancellationToken);
+        await shadow.ApplyAsync(desiredModelTexts, sourceSchema: schema, cancellationToken, analysis.Objects);
         await using var shadowConnection = new NpgsqlConnection(connectionString);
         await shadowConnection.OpenAsync(cancellationToken);
         // The shadow first, so every object the desired state declares resolves to its desired

@@ -72,8 +72,11 @@ internal static class SchemaRewriter
     /// the cycle are taken out of their CREATE TABLE and added after all the
     /// tables exist (see <see cref="OrderCreatesByInlineForeignKeys"/>).
     /// </summary>
+    /// <param name="routinesInShadow">The functions the caller created in the shadow before the tables: a
+    /// call to one of them qualified to <paramref name="sourceSchema"/> moves to the shadow with the table.</param>
     public static string RetargetSet(
-        IReadOnlyList<string> sqlTexts, string sourceSchema, string shadowSchema)
+        IReadOnlyList<string> sqlTexts, string sourceSchema, string shadowSchema,
+        IReadOnlySet<string>? routinesInShadow = null)
     {
         var combined = new ParseResult();
         foreach (var sql in sqlTexts)
@@ -86,7 +89,7 @@ internal static class SchemaRewriter
                     parsed.Error?.CursorPos ?? 0);
             }
             ValidatePrimaryTargetSchema(parsed.Value, sourceSchema);
-            Walk(parsed.Value, sourceSchema, shadowSchema);
+            Walk(parsed.Value, sourceSchema, shadowSchema, queryBody: false, routinesInShadow);
             combined.Version = parsed.Value.Version;
             combined.Stmts.AddRange(parsed.Value.Stmts);
         }
@@ -400,7 +403,8 @@ internal static class SchemaRewriter
     /// lists. A type never moves — the desired state declares no types, so a type qualified to the
     /// source schema is one that exists there (an extension's, say) and must keep resolving there,
     /// as it will when apply runs. A function call in a table's DDL stays too unless the caller put
-    /// that function in the shadow: the tables are created before any routine is.
+    /// that function in the shadow before the tables (<see cref="ShadowSchema.ApplyAsync"/> does, for
+    /// the declared functions it could create there).
     /// </summary>
     private static bool Retargets(
         string typeName, IReadOnlyList<IMessage> items, bool queryBody, IReadOnlySet<string>? routinesInShadow)
