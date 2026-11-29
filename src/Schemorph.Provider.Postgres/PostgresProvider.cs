@@ -28,6 +28,10 @@ public sealed class PostgresProvider : IDatabaseProvider
             "views", "functions", "triggers", "procedures", "migrations",
         };
 
+    /// <summary>The refusal for a capability this provider does not declare, its hint quoting what it does.</summary>
+    internal static UnsupportedByProviderException Unsupported(string capability)
+        => new(ProviderName, capability, string.Join(", ", DeclaredCapabilities));
+
     public string Name => ProviderName;
 
     /// <summary>

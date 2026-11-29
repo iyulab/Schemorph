@@ -219,12 +219,31 @@ for what it moves, what it leaves when a statement fails, and why re-running con
 The declared index never carries the keyword: how an index is built is a property of the
 apply, not of the state.
 
-What the option does not cover: **a partitioned table's indexes** (PostgreSQL does not
-build those concurrently - the statement fails and the stage reports it), **PRIMARY KEY,
+What the option does not cover: **a partitioned table's indexes** (partitioned tables are
+refused altogether — see the next section), **PRIMARY KEY,
 UNIQUE and EXCLUDE constraints** (no `NOT VALID` form, so they are added in the
 transaction as before), and **SQL Server**, whose online options are a separate decision
 (the option is refused there with `not_implemented`). A migration that needs an index the
 online stage builds cannot use it in the same apply - migrations run before the stage.
+
+## PostgreSQL declarative partitioning is refused
+
+A partitioned table and its partitions are not read or compared yet. Every path that
+would meet one refuses with `not_implemented` instead of acting on a schema nobody
+declared:
+
+- a desired-state file with `PARTITION BY`, `PARTITION OF`, or `ALTER TABLE … ATTACH`
+  / `DETACH PARTITION` (the error names the file);
+- `diff`, `apply`, `status` and `inspect` against a schema that holds a partitioned
+  table or a partition (the error names them), whether the files mention them or not —
+  nothing is planned and nothing runs.
+
+Before this refusal the comparison read ordinary tables only: a partitioned table was
+invisible on both sides and each partition read as a standalone table, so a declared
+partitioned table was never created (its partition became a standalone table), a live
+one the files did not mention was planned as a drop of the partition that holds its
+rows, and `inspect` wrote the partition without its parent. Keep partitioned tables in a
+schema Schemorph does not target until they are supported.
 
 ## A PostgreSQL function/procedure/trigger that changes shape fails loudly, not gracefully
 

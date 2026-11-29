@@ -52,6 +52,8 @@ internal static class CatalogReader
                 cancellationToken, resolvedAlsoIn is null ? [schema] : [schema, resolvedAlsoIn]);
         }
 
+        await RefusePartitionedTablesAsync(connection, schema, cancellationToken);
+
         var columns = await ReadColumnsAsync(connection, schema, cancellationToken);
         var constraints = await ReadConstraintsAsync(connection, schema, cancellationToken);
         var indexes = await ReadIndexesAsync(
@@ -74,6 +76,29 @@ internal static class CatalogReader
                 constraints.TryGetValue(name, out var k) ? k : [],
                 indexes.TryGetValue(name, out var i) ? i : []))
             .ToList();
+    }
+
+    // Every read below takes ordinary tables (relkind 'r'). A partitioned table ('p') would be invisible and each of
+    // its partitions ('r', relispartition) would read as a standalone table: inspect writes the partition without its
+    // parent, and a comparison plans the partition holding the rows as a table to drop. Refused until it is compared.
+    private const string PartitionedSql = """
+        SELECT string_agg(quote_ident(c.relname), ', ' ORDER BY c.relname)
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = @schema AND (c.relkind = 'p' OR (c.relkind = 'r' AND c.relispartition))
+        """;
+
+    private static async Task RefusePartitionedTablesAsync(
+        NpgsqlConnection connection, string schema, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(PartitionedSql, connection);
+        command.Parameters.AddWithValue("schema", schema);
+        if (await command.ExecuteScalarAsync(cancellationToken) is string tables)
+        {
+            throw PostgresProvider.Unsupported(
+                $"declarative partitioning — schema {schema} holds partitioned tables or partitions ({tables}), " +
+                "which are not read or compared yet");
+        }
     }
 
     // attidentity/attgenerated route the pg_attrdef expression: for a generated

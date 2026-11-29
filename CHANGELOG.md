@@ -46,6 +46,13 @@ change **additively**: consumers must ignore properties they do not know.
 - **The hint for a NOT NULL violation (SQL Server 515, PostgreSQL 23502) covers a computed column.** It said to backfill the
   column first, which cannot be done for a computed or generated column; it now says its expression gives NULL for an existing
   row, and to change the expression or the data, or leave the column nullable.
+- **PostgreSQL: declarative partitioning is refused instead of being turned into a schema nobody declared.** The catalog read
+  ordinary tables only, so a partitioned table was invisible and each partition read as a standalone table: a declared
+  partitioned table was never created and its partition was created on its own; a live partitioned table the files did not
+  mention was planned as a drop of the partition holding its rows (behind the destructive gate); `inspect` wrote the partition
+  without its parent. A desired state with `PARTITION BY`, `PARTITION OF` or attaching/detaching a partition, and a target schema
+  that holds a partitioned table or a partition, now fail with `not_implemented` naming the file or the tables, before anything
+  is planned or run.
 
 ### Documentation
 
