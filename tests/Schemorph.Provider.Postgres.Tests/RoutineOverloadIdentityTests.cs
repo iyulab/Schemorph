@@ -131,6 +131,28 @@ public sealed class RoutineOverloadIdentityTests : IAsyncLifetime
     }
 
     [SkippableFact]
+    public async Task An_argument_of_a_type_the_same_change_creates_keeps_the_old_overload_until_the_next_diff()
+    {
+        // A table's row type is a type; before the table exists the engine cannot name it, so the
+        // comparison claims no overload in that diff. Once applied, the next diff can, and plans the drop.
+        await WriteAsync("functions/m.sql", "CREATE FUNCTION m(x integer) RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;");
+        await ApplyAsync();
+
+        // Not "box": that name is a built-in type the engine resolves before the table exists.
+        await WriteAsync("tables/crate.sql", "CREATE TABLE crate (id integer NOT NULL, CONSTRAINT pk_crate PRIMARY KEY (id));");
+        await WriteAsync("functions/m.sql", "CREATE FUNCTION m(x crate) RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;");
+        Assert.DoesNotContain((await DiffAsync()).Actions, a => a.Operation == PlanOperation.Drop);
+        await ApplyAsync();
+        Assert.Equal(["x crate", "x integer"], await OverloadsAsync("m"));
+
+        var next = await DiffAsync();
+        var drop = Assert.Single(next.Actions, a => a.Operation == PlanOperation.Drop);
+        Assert.Equal("m(x integer)", drop.ObjectName);
+        await ApplyAsync();
+        Assert.Equal(["x crate"], await OverloadsAsync("m"));
+    }
+
+    [SkippableFact]
     public async Task An_old_overload_something_other_than_a_view_still_uses_is_kept_and_named()
     {
         // A CHECK constraint holds on to the overload it was created with. Dropping that overload
@@ -226,6 +248,8 @@ public sealed class RoutineOverloadIdentityTests : IAsyncLifetime
         var actions = (await DiffAsync()).Actions;
         Assert.DoesNotContain(actions, a => a.Operation == PlanOperation.Drop);
         Assert.Contains(actions, a => a.ObjectName == "to_label(text)");
+        // The first file's object is now named by its types, so it is redefined once - the same statement.
+        Assert.Contains(actions, a => a.ObjectName == "to_label(int4)" && a.Operation == PlanOperation.Redefine);
 
         await ApplyAsync();
         Assert.Equal(["x integer", "x text"], await OverloadsAsync("to_label"));
@@ -248,6 +272,23 @@ public sealed class RoutineOverloadIdentityTests : IAsyncLifetime
         var resolved = await DiffOperation.RunAsync(_provider, _ledger, _dir, _url, allowDestructive: false);
         Assert.False(resolved.Success);
         Assert.Contains(resolved.Errors, e => e.Code == "SCHEMORPH004" && e.Text.Contains("one overload"));
+    }
+
+    [SkippableFact]
+    public async Task An_overloaded_name_whose_file_writes_an_argument_as_a_column_type_reference_is_refused()
+    {
+        // One file alone may use %TYPE (the test above); two files of one name need types the parser can name.
+        await WriteAsync("tables/t.sql", "CREATE TABLE t (id integer NOT NULL, CONSTRAINT pk_t PRIMARY KEY (id));");
+        await WriteAsync("functions/k_id.sql", "CREATE FUNCTION k(x t.id%TYPE) RETURNS integer LANGUAGE sql AS $$ SELECT x $$;");
+        await WriteAsync("functions/k_text.sql", "CREATE FUNCTION k(x text) RETURNS integer LANGUAGE sql AS $$ SELECT 1 $$;");
+
+        var diff = await DiffOperation.RunAsync(_provider, _ledger, _dir, _url, allowDestructive: false);
+
+        Assert.False(diff.Success);
+        var error = Assert.Single(diff.Errors, e => e.Code == "SCHEMORPH004");
+        Assert.Contains("k_id.sql", error.Text);
+        Assert.Contains("%TYPE", error.Text);
+        Assert.Empty(await OverloadsAsync("k"));
     }
 }
 

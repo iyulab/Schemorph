@@ -138,6 +138,30 @@ public sealed class PostgresOnlineStageTests : IAsyncLifetime
     }
 
     [SkippableFact]
+    public async Task A_migration_in_the_same_apply_runs_before_the_online_stage_builds_its_index()
+    {
+        Skip.If(PostgresTestSchema.ServerUrl is null, "SCHEMORPH_PG_TEST_URL is not set; Postgres tests need a live server.");
+        await WriteDesiredAsync(indexes: $"""CREATE UNIQUE INDEX "IX_Doc_Name" ON "{_live.Name}"."Doc" ("Name");""");
+        var migrationsDir = Path.Combine(_schemaDir, "migrations");
+        Directory.CreateDirectory(migrationsDir);
+        // The migration writes down whether the index exists at the moment it runs.
+        await File.WriteAllTextAsync(Path.Combine(migrationsDir, "V1__note_the_index.sql"), $"""
+            UPDATE {Doc} SET "Qty" = (SELECT count(*) FROM pg_indexes
+                WHERE schemaname = '{_live.Name}' AND indexname = 'IX_Doc_Name');
+            """);
+
+        var outcome = await ApplyOperation.RunAsync(_provider, _ledger,
+            new ApplyOperation.Request(_schemaDir, _url, MigrationsDir: migrationsDir, Online: true));
+
+        Assert.True(outcome.Success, Describe(outcome));
+        Assert.Single(outcome.Plan!.Online);
+        Assert.True(await IndexIsValidAsync());
+        // Every row says the index was not there yet: the migration ran first.
+        Assert.Equal(0L, await ScalarAsync<long>($"SELECT count(*) FROM {Doc} WHERE \"Qty\" <> 0"));
+        Assert.Equal(2L, await ScalarAsync<long>($"SELECT count(*) FROM {Doc} WHERE \"Qty\" = 0"));
+    }
+
+    [SkippableFact]
     public async Task Each_online_statement_is_recorded_in_the_history_ledger()
     {
         Skip.If(PostgresTestSchema.ServerUrl is null, "SCHEMORPH_PG_TEST_URL is not set; Postgres tests need a live server.");
