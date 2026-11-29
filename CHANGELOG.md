@@ -37,17 +37,6 @@ change **additively**: consumers must ignore properties they do not know.
   definition stage then defines it again from the same file, checked, as before. In the plan this creation is part of the
   calling table's statements; the function's own action is unchanged.
 
-### Fixed
-
-- **PostgreSQL: a table that calls a declared function applies to a database that does not hold the function yet.** A CHECK,
-  a column default, a generated column or an index expression calling a function from `functions/` failed with `42883` — first
-  in the comparison, which built the table without the function, and then in apply, where functions are defined after the
-  tables. The comparison now creates the declared functions before the tables, and apply creates a function a table statement
-  calls, when the database does not hold it with those argument types, right before that statement — together with the
-  declared functions its body calls. It is created with bodies unchecked, so it may read a table the same plan creates; the
-  definition stage then defines it again from the same file, checked, as before. In the plan this creation is part of the
-  calling table's statements; the function's own action is unchanged.
-
 ## 0.26.0 — 2026-11-28
 
 ### Fixed
