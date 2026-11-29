@@ -25,7 +25,9 @@ internal static class PostgresSqlStateHints
                     "narrowed below the values it holds, or a re-defined view whose cast those values overflow. " +
                     "Widen the type or fix the data first.",
         ["23502"] = "A NOT NULL constraint was added against a column that already has NULLs — " +
-                    "backfill the column first, or add it nullable and tighten it once the data is clean.",
+                    "backfill the column first, or add it nullable and tighten it once the data is clean. A generated " +
+                    "column cannot be backfilled: its expression gives NULL for an existing row — change the expression " +
+                    "or the data, or leave the column nullable.",
         ["23503"] = "A foreign key was added or is being enforced against rows that violate it — " +
                     "fix the referencing data first (or add the constraint NOT VALID and validate it later).",
         ["23505"] = "A unique constraint or index was added against a column that already has " +

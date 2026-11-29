@@ -43,6 +43,9 @@ change **additively**: consumers must ignore properties they do not know.
   the live table also has is created once as a temporary table in the same session, and a column the engine stores exactly as
   it stores the live one is compared in the live form. A changed expression is still a change. A column that carries a
   constraint or a collation is compared as written.
+- **The hint for a NOT NULL violation (SQL Server 515, PostgreSQL 23502) covers a computed column.** It said to backfill the
+  column first, which cannot be done for a computed or generated column; it now says its expression gives NULL for an existing
+  row, and to change the expression or the data, or leave the column nullable.
 
 ## 0.26.0 — 2026-11-28
 

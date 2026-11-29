@@ -46,7 +46,9 @@ internal static class SqlServerErrorHints
         [229] = Permission,
         [262] = Permission,
         [515] = "A NOT NULL constraint was added against a column that already has NULLs — backfill the column " +
-                "first, or add it nullable and tighten it once the data is clean.",
+                "first, or add it nullable and tighten it once the data is clean. A computed column cannot be " +
+                "backfilled: its expression gives NULL for an existing row — change the expression or the data, or " +
+                "leave the column nullable.",
         [547] = "A foreign key or CHECK constraint was added or is being enforced against rows that violate it — " +
                 "fix the data first (or add the constraint WITH NOCHECK and validate it later).",
         [1205] = "Chosen as the deadlock victim against concurrent activity on the database — safe to retry.",
