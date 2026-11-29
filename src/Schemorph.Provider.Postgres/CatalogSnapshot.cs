@@ -49,7 +49,8 @@ public sealed record PostgresColumn(
     PostgresIdentity Identity = PostgresIdentity.None,
     string? GeneratedAs = null,
     string? IdentityOptions = null,
-    PostgresGeneratedKind GeneratedKind = PostgresGeneratedKind.Stored);
+    PostgresGeneratedKind GeneratedKind = PostgresGeneratedKind.Stored,
+    bool DefaultIsVolatile = false);
 
 /// <summary>How a generated column keeps its value.</summary>
 public enum PostgresGeneratedKind

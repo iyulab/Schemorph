@@ -42,6 +42,14 @@ public sealed class LockLevelWarningTests
         { """CREATE TABLE "{s}".t (id integer NOT NULL, amount integer, doubled integer GENERATED ALWAYS AS (amount * 2) STORED, CONSTRAINT pk_t PRIMARY KEY (id));""", "", "ACCESS EXCLUSIVE" },
         // A default is catalog-only, whatever words its expression holds — the mark is the statement's kind, not its text.
         { """CREATE TABLE "{s}".t (id integer NOT NULL, amount integer DEFAULT length('A TYPE B'), CONSTRAINT pk_t PRIMARY KEY (id));""", "", null },
+        // ... unless the default is volatile: then every existing row gets its own value and the table is rewritten. The
+        // engine says which (the functions its stored expression calls), not the text.
+        { """CREATE TABLE "{s}".t (id integer NOT NULL, amount integer, token uuid DEFAULT gen_random_uuid(), CONSTRAINT pk_t PRIMARY KEY (id));""", "", "ACCESS EXCLUSIVE" },
+        { """CREATE TABLE "{s}".t (id integer NOT NULL, amount integer, at timestamptz DEFAULT clock_timestamp(), CONSTRAINT pk_t PRIMARY KEY (id));""", "", "ACCESS EXCLUSIVE" },
+        { """CREATE TABLE "{s}".t (id integer NOT NULL, amount integer, n double precision DEFAULT random() * 10, CONSTRAINT pk_t PRIMARY KEY (id));""", "", "ACCESS EXCLUSIVE" },
+        { """CREATE TABLE "{s}".t (id integer NOT NULL, amount integer, at timestamptz DEFAULT now(), CONSTRAINT pk_t PRIMARY KEY (id));""", "", null },
+        // An identity column numbers the existing rows: a rewrite.
+        { """CREATE TABLE "{s}".t (id integer NOT NULL, amount integer, seq bigint GENERATED ALWAYS AS IDENTITY, CONSTRAINT pk_t PRIMARY KEY (id));""", "", "ACCESS EXCLUSIVE" },
     };
 
     private static async Task<(PostgresTestSchema Live, string Url)> LiveWithRowsAsync(DesiredDir dir)

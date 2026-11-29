@@ -180,9 +180,17 @@ internal static class DdlSynthesizer
             return null;
         }
 
-        /// <summary>Adding <paramref name="column"/>: a stored generated column computes every row.</summary>
+        /// <summary>
+        /// Adding <paramref name="column"/>: a rewrite when each existing row needs a value of its own — a stored generated
+        /// column computes every row, a volatile default (<c>gen_random_uuid()</c>, <c>clock_timestamp()</c>) and an identity
+        /// fill every row. Any other default is kept in the catalog and costs nothing.
+        /// </summary>
         public static HeldWork? OfAdded(PostgresColumn column)
-            => column.GeneratedAs is not null && column.GeneratedKind == PostgresGeneratedKind.Stored ? Rewrite : null;
+            => (column.GeneratedAs is not null && column.GeneratedKind == PostgresGeneratedKind.Stored)
+               || column.DefaultIsVolatile
+               || column.Identity != PostgresIdentity.None
+                ? Rewrite
+                : null;
     }
 
     /// <summary>

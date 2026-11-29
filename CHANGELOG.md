@@ -21,8 +21,8 @@ change **additively**: consumers must ignore properties they do not know.
   members and materialized views are left out, as the comparison leaves them alone. The desired-state format is `1.1`.
 - **PostgreSQL: a plan says when a change locks a busy table for as long as its rows take** (`SCHEMORPH110`, a warning). A
   statement that holds ACCESS EXCLUSIVE (or SHARE / SHARE ROW EXCLUSIVE) on a table that already exists while it rewrites, scans
-  or indexes the rows — a column type change, `SET NOT NULL`, an added CHECK or foreign key, a stored generated column, an index
-  built inside the transaction — makes readers or writers wait until it ends. The plan named what each change does to the data,
+  or indexes the rows — a column type change, `SET NOT NULL`, an added CHECK or foreign key, a stored generated column, a column
+  added with a volatile default (`gen_random_uuid()`, `clock_timestamp()`) or as an identity, an index built inside the transaction — makes readers or writers wait until it ends. The plan named what each change does to the data,
   not this. One warning per table names the statement and the lock, says whether `--online` moves the work after the commit,
   and points at `--lock-timeout`. Catalog-only changes and new tables say nothing.
 

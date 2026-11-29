@@ -106,7 +106,9 @@ internal static class CatalogReader
     // DEFAULT is wrong SQL. Identity sequence options come from the
     // internally-dependent ('i') sequence so non-default START/INCREMENT/…
     // survive a round trip; seqtypid lets the renderer tell a real MAXVALUE
-    // from the type's own ceiling.
+    // from the type's own ceiling. The last column says whether the stored expression calls a volatile
+    // function — read from the engine's own expression tree (the function ids it resolved, operators' too)
+    // against pg_proc, not from the text: adding such a column gives each existing row its own value, a rewrite.
     private const string ColumnsSql = """
         SELECT c.relname, a.attname,
                format_type(a.atttypid, a.atttypmod),
@@ -114,7 +116,9 @@ internal static class CatalogReader
                pg_get_expr(d.adbin, d.adrelid),
                a.attidentity, a.attgenerated,
                s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle,
-               format_type(s.seqtypid, NULL)
+               format_type(s.seqtypid, NULL),
+               EXISTS (SELECT 1 FROM regexp_matches(d.adbin::text, ':(?:func|opfunc)id ([0-9]+)', 'g') AS m(id)
+                       JOIN pg_proc p ON p.oid = m.id[1]::oid WHERE p.provolatile = 'v')
         FROM pg_attribute a
         JOIN pg_class c ON c.oid = a.attrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -192,7 +196,8 @@ internal static class CatalogReader
                         start: row.GetInt64(7), increment: row.GetInt64(8),
                         min: row.GetInt64(9), max: row.GetInt64(10),
                         cache: row.GetInt64(11), cycle: row.GetBoolean(12),
-                        sequenceType: row.GetString(13))));
+                        sequenceType: row.GetString(13)),
+                DefaultIsVolatile: defaultExpression is not null && row.GetBoolean(14)));
         }
         return result;
     }
