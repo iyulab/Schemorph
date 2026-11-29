@@ -82,6 +82,27 @@ public sealed class ConvergenceTests : IDisposable
                 );
                 """),
         ],
+        // The engine stores its own spelling — CAST as CONVERT, YEAR as datepart — and infers NOT NULL for a persisted
+        // column whose expression cannot be NULL (CONCAT). Compared as written, each re-diffed as a changed column and
+        // was re-created on every apply, with the index on it.
+        ["computed-columns-the-engine-rewrites"] =
+        [
+            ("tables/dbo.People.sql", """
+                CREATE TABLE dbo.People (
+                    Id INT NOT NULL PRIMARY KEY,
+                    FirstName NVARCHAR(50) NOT NULL,
+                    LastName NVARCHAR(50) NULL,
+                    Hours DECIMAL(6, 2) NOT NULL,
+                    JoinedOn DATE NOT NULL,
+                    Planned AS (CAST(Hours + Hours AS DECIMAL(8, 2))) PERSISTED,
+                    DisplayName AS (CONCAT(FirstName, N' ', LastName)) PERSISTED,
+                    JoinedYear AS (CAST(YEAR(JoinedOn) AS INT)) PERSISTED,
+                    Doubled AS (Hours * 2)
+                );
+                GO
+                CREATE NONCLUSTERED INDEX IX_People_Planned ON dbo.People (Planned);
+                """),
+        ],
         ["filtered-index"] =
         [
             ("tables/dbo.Accounts.sql", """

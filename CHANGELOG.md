@@ -36,6 +36,13 @@ change **additively**: consumers must ignore properties they do not know.
   declared functions its body calls. It is created with bodies unchecked, so it may read a table the same plan creates; the
   definition stage then defines it again from the same file, checked, as before. In the plan this creation is part of the
   calling table's statements; the function's own action is unchanged.
+- **SQL Server: a computed column the engine rewrites is no longer re-created on every apply.** SQL Server stores its own
+  spelling of a computed column (`CAST(x AS decimal(8,2))` as `CONVERT([decimal](8,2),x)`, `YEAR(d)` as `datepart(year,d)`) and
+  makes a persisted column whose expression cannot be NULL `NOT NULL`; compared as written, each read as a changed column, and
+  every apply dropped it, added it again and rebuilt its indexes. Before comparing, each desired table that has a computed column
+  the live table also has is created once as a temporary table in the same session, and a column the engine stores exactly as
+  it stores the live one is compared in the live form. A changed expression is still a change. A column that carries a
+  constraint or a collation is compared as written.
 
 ## 0.26.0 — 2026-11-28
 

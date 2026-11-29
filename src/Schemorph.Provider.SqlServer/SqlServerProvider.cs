@@ -272,7 +272,10 @@ public sealed class SqlServerProvider : IDatabaseProvider
         public static KeptComparison Open(
             SqlServerDesiredState state, string connectionString, bool withholdColumnDrops, CancellationToken cancellationToken)
         {
-            var batches = state.ModelFiles.SelectMany(f => f.Batches).ToList();
+            // A computed column the engine holds exactly as desired is compared in the engine's own spelling — otherwise
+            // its rewritten expression reads as a change on every run (ComputedColumnAligner).
+            var batches = ComputedColumnAligner.Align(
+                state.ModelFiles.SelectMany(f => f.Batches).ToList(), connectionString, cancellationToken).ToList();
             var first = ComparisonSession.Open(batches, connectionString, cancellationToken);
             if (!withholdColumnDrops || first.ModelErrors.Count > 0 || first.Result is null
                 || CollectMessages(first.Result).Any(m => m.Severity == nameof(DacMessageType.Error))
