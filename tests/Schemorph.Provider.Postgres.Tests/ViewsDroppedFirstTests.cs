@@ -95,6 +95,33 @@ public sealed class ViewsDroppedFirstTests : IAsyncLifetime
         Assert.Equal(2, await ScalarAsync<int>("SELECT a FROM order_b WHERE id = 1"));
     }
 
+    /// <summary>docs/limitations.md: privileges granted on a re-created view do not survive; a view that reads only columns
+    /// that stay as they are is not touched, and keeps its own.</summary>
+    [SkippableFact]
+    public async Task A_re_created_view_loses_its_grants_and_an_untouched_view_keeps_them()
+    {
+        await WriteAsync("CREATE TABLE orders (id int PRIMARY KEY, a int NOT NULL, b int NOT NULL);",
+            ("order_a", "CREATE VIEW order_a AS SELECT id, a FROM orders;"),
+            ("order_b", "CREATE VIEW order_b AS SELECT id, b FROM orders;"));
+        await ApplyAsync();
+        await PostgresTestSchema.ExecuteAsync(
+            $"""GRANT SELECT ON "{_live.Name}".order_a, "{_live.Name}".order_b TO PUBLIC;""");
+        Task<long> Grants(string view) => ScalarAsync<long>(
+            "SELECT count(*) FROM information_schema.role_table_grants " +
+            $"WHERE grantee = 'PUBLIC' AND table_schema = '{_live.Name}' AND table_name = '{view}'")!;
+        Assert.Equal(1, await Grants("order_a"));
+        Assert.Equal(1, await Grants("order_b"));
+
+        await WriteAsync("CREATE TABLE orders (id int PRIMARY KEY, a int NOT NULL, b bigint NOT NULL);",
+            ("order_a", "CREATE VIEW order_a AS SELECT id, a FROM orders;"),
+            ("order_b", "CREATE VIEW order_b AS SELECT id, b FROM orders;"));
+        await ApplyAsync(allowDestructive: true);
+
+        Assert.False((await DiffAsync()).HasChanges);
+        Assert.Equal(0, await Grants("order_b"));
+        Assert.Equal(1, await Grants("order_a"));
+    }
+
     [SkippableFact]
     public async Task Retyping_a_column_an_unchanged_view_reads_re_creates_the_view()
     {

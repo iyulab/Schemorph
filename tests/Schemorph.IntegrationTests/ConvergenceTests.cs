@@ -286,6 +286,42 @@ public sealed class ConvergenceTests : IDisposable
         Assert.True(third.Plan.HasPendingWork);
     }
 
+    /// <summary>
+    /// docs/limitations.md: the comparison absorbs a difference of punctuation (`!=` for `<>`, redundant parentheses —
+    /// both converge) but not an operator the engine rewrites into others: `BETWEEN` is stored as `>= AND <=` and, like
+    /// the `IN` above, is read as different after every apply. Measured; a DacFx upgrade that changes a row fails here.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("Status != 'X'", true)]
+    [InlineData("((Status <> 'X'))", true)]
+    [InlineData("Qty BETWEEN 1 AND 9", false)]
+    public async Task Punctuation_converges_and_a_rewritten_operator_does_not(string check, bool converges)
+    {
+        var schemaDir = Path.Combine(_dir, $"check-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(schemaDir, "tables"));
+        File.WriteAllText(Path.Combine(schemaDir, "tables", "dbo.Spelled.sql"), $"""
+            CREATE TABLE dbo.Spelled (
+                Id INT NOT NULL PRIMARY KEY,
+                Status CHAR(1) NOT NULL,
+                Qty INT NOT NULL,
+                CONSTRAINT CK_Spelled CHECK ({check})
+            );
+            GO
+            """);
+
+        var applied = await ApplyOperation.RunAsync(
+            _provider, _ledger, new ApplyOperation.Request(schemaDir, _db.Url));
+        Assert.True(applied.Success, Render("apply failed", applied.Errors));
+        var stored = _db.Scalar<string>("SELECT definition FROM sys.check_constraints WHERE name = 'CK_Spelled'");
+
+        var again = await DiffOperation.RunAsync(
+            _provider, _ledger, schemaDir, _db.Url, allowDestructive: false);
+        Assert.True(again.Success, Render("second diff failed", again.Errors));
+        Assert.True(converges == !again.Plan!.HasPendingWork,
+            $"{check} (stored as {stored}): expected {(converges ? "an empty" : "a non-empty")} second plan, got " +
+            string.Join("; ", again.Plan.Actions.Select(a => $"{a.Operation} {a.ObjectName}")));
+    }
+
     private static string Render(string what, IReadOnlyList<RawMessage> errors) =>
         $"{what}: {string.Join(" | ", errors.Select(e => $"{e.Code} {e.Text}"))}";
 

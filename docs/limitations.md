@@ -56,9 +56,9 @@ paste back:
 schemorph inspect --url "$SCHEMORPH_URL" --out ./inspected
 ```
 
-This is not specific to `IN`; any expression the engine normalizes differently
-(redundant parentheses, `!=` vs `<>`, implicit schema qualification) can behave the
-same way. `inspect` is the general remedy.
+This is not specific to `IN`: `BETWEEN`, which the engine stores as `>=` and `<=`,
+behaves the same way. A difference of punctuation alone does not — `!=` for `<>` and
+redundant parentheses converge. `inspect` is the general remedy.
 
 **Why it is not just fixed:** converging it would mean re-emitting arbitrary
 expressions exactly the way SQL Server persists them — reimplementing the engine's

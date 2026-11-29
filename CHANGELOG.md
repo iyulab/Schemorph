@@ -47,6 +47,12 @@ change **additively**: consumers must ignore properties they do not know.
   column first, which cannot be done for a computed or generated column; it now says its expression gives NULL for an existing
   row, and to change the expression or the data, or leave the column nullable.
 
+### Documentation
+
+- **`limitations.md` names `BETWEEN`, not `!=` or redundant parentheses, as the other CHECK spelling that never converges on
+  SQL Server.** Measured: `!=` and extra parentheses read back as the same constraint; `BETWEEN`, stored as `>=` and `<=`,
+  reads as changed after every apply, like `IN`.
+
 ## 0.26.0 — 2026-11-28
 
 ### Fixed
