@@ -90,6 +90,41 @@ public class RenameTests : IAsyncLifetime
         "information_schema.columns",
         $"table_schema = '{_live.Name}' AND table_name = 'Workspaces' AND column_name = '{name}'");
 
+    /// <summary>
+    /// A renamed table, at table granularity: the create is safe on its own and applies, the drop is withheld, an empty
+    /// table is left beside the full one, and the next diff still reports the drop (docs/limitations.md — both engines).
+    /// </summary>
+    [SkippableFact]
+    public async Task A_renamed_table_becomes_a_create_beside_a_drop_that_stays_withheld()
+    {
+        File.Delete(Path.Combine(_schemaDir, "tables", "Workspaces.sql"));
+        await File.WriteAllTextAsync(Path.Combine(_schemaDir, "tables", "Workareas.sql"), $"""
+            CREATE TABLE "{_live.Name}"."Workareas" (
+                "Id" uuid NOT NULL DEFAULT gen_random_uuid(),
+                "Name" text NOT NULL,
+                "Notes" text,
+                CONSTRAINT "PK_Workareas" PRIMARY KEY ("Id")
+            );
+            """);
+
+        var diff = await DiffOperation.RunAsync(_provider, _ledger, _schemaDir, _url, allowDestructive: false);
+        Assert.True(diff.Success, string.Join("; ", diff.Errors.Select(e => e.Text)));
+        Assert.Contains(diff.Plan!.Excluded, e => e.ObjectName == "Workspaces");
+        Assert.Contains(diff.Plan.Actions, a => a.ObjectName == "Workareas");
+        Assert.Contains(diff.Plan.Messages, m => m.Code == "SCHEMORPH011" && m.ObjectName == "Workspaces");
+
+        var outcome = await ApplyOperation.RunAsync(_provider, _ledger,
+            new ApplyOperation.Request(_schemaDir, _url, ExpectedPlanHash: PlanFingerprint.Compute(diff.Plan)));
+        Assert.True(outcome.Success, string.Join("; ", outcome.Errors.Select(e => e.Text)));
+        Assert.Equal(1L, await Scalar<long>("SELECT count(*) FROM \"Workspaces\""));
+        Assert.Equal(0L, await Scalar<long>("SELECT count(*) FROM \"Workareas\""));
+
+        var next = await DiffOperation.RunAsync(_provider, _ledger, _schemaDir, _url, allowDestructive: false);
+        Assert.True(next.Success, string.Join("; ", next.Errors.Select(e => e.Text)));
+        Assert.Contains(next.Plan!.Excluded, e => e.ObjectName == "Workspaces");
+        Assert.DoesNotContain(next.Plan.Actions, a => a.ObjectName == "Workareas");
+    }
+
     [SkippableFact]
     public async Task A_renamed_column_reaches_the_plan_as_a_drop_beside_an_add()
     {

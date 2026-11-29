@@ -157,6 +157,12 @@ public sealed class RenameTests : IDisposable
         Assert.Equal(1, _db.Scalar<int>("SELECT COUNT(*) FROM sys.tables WHERE name = 'Workareas'"));
         Assert.Equal(1, _db.Scalar<int>("SELECT COUNT(*) FROM dbo.Workspaces"));
         Assert.Equal(0, _db.Scalar<int>("SELECT COUNT(*) FROM dbo.Workareas"));
+
+        // docs/limitations.md: the next diff still reports the drop — withheld again, not forgotten.
+        var next = await DiffOperation.RunAsync(_provider, _ledger, SchemaDir, _db.Url, allowDestructive: false);
+        Assert.True(next.Success, string.Join("; ", next.Errors.Select(e => e.Text)));
+        Assert.Contains(next.Plan!.Excluded, e => e.ObjectName == "dbo.Workspaces");
+        Assert.DoesNotContain(next.Plan.Actions, a => a.ObjectName == "dbo.Workareas");
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using Schemorph.Core.Operations;
+using Schemorph.Core.Planning;
 using Schemorph.Core.Providers;
 using Schemorph.Provider.SqlServer;
 
@@ -263,6 +264,26 @@ public sealed class ConvergenceTests : IDisposable
         // leaving a reader with an unexplained permanent diff.
         Assert.NotNull(action.Sql);
         Assert.Contains("CK_Flags_Status", action.Sql);
+
+        // docs/limitations.md: `status` always reports drift ...
+        var status = await StatusOperation.RunAsync(_provider, _ledger, new StatusOperation.Request(schemaDir, _db.Url));
+        Assert.True(status.Success, Render("status failed", status.Errors));
+        Assert.True(status.Status!.HasPendingWork);
+
+        // ... `apply` succeeds and leaves the same plan behind ...
+        var reapplied = await ApplyOperation.RunAsync(
+            _provider, _ledger, new ApplyOperation.Request(schemaDir, _db.Url));
+        Assert.True(reapplied.Success, Render("second apply failed", reapplied.Errors));
+        var third = await DiffOperation.RunAsync(
+            _provider, _ledger, schemaDir, _db.Url, allowDestructive: false);
+        Assert.True(third.Success, Render("third diff failed", third.Errors));
+        var same = Assert.Single(third.Plan!.Actions);
+        Assert.Equal("Alter Table dbo.Flags", $"{same.Operation} {same.ObjectType} {same.ObjectName}");
+
+        // ... and the `--expect-plan` fingerprint is the same non-empty plan's every time: it never becomes the empty
+        // plan's, so a gate that waits for an empty plan never goes quiet.
+        Assert.Equal(PlanFingerprint.Compute(again.Plan), PlanFingerprint.Compute(third.Plan));
+        Assert.True(third.Plan.HasPendingWork);
     }
 
     private static string Render(string what, IReadOnlyList<RawMessage> errors) =>

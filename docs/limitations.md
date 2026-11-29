@@ -29,7 +29,8 @@ that matter:
 
 - `diff` never empties; `status` always reports drift
 - `apply` succeeds, changes nothing, and leaves the same plan behind
-- `--expect-plan` fingerprints churn, and a CI plan-comment gate never goes quiet
+- the `--expect-plan` fingerprint is the same non-empty plan's on every run — it never
+  becomes the empty plan's, so a CI plan-comment gate never goes quiet
 
 The database itself is correct — the constraint is there and enforced. Only the
 comparison disagrees.
