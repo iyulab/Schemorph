@@ -56,6 +56,12 @@ change **additively**: consumers must ignore properties they do not know.
 
 ### Documentation
 
+- **`plan-format.md` says what the plan JSON actually holds.** The Shape example showed format `1.9` (it is `1.12`) and left
+  out `excluded`, `migrations`, `pre` and `online`, which every plan carries; `messages[].objectName` is written as `null`, not
+  left out, on a message about no one object; PostgreSQL names an object within its target schema (`orders`), not
+  `schema.object`; `diff` exits `2` for a pending migration or pre-stage script too, not only when `hasChanges` is true; on
+  SQL Server a plan with pending pre-stage scripts is those scripts alone (`SCHEMORPH014`); `status --format json` embeds the
+  same plan; and `SCHEMORPH011`, `SCHEMORPH012` and `SCHEMORPH015` name their object as well. No output changed.
 - **`limitations.md` names `BETWEEN`, not `!=` or redundant parentheses, as the other CHECK spelling that never converges on
   SQL Server.** Measured: `!=` and extra parentheses read back as the same constraint; `BETWEEN`, stored as `>=` and `<=`,
   reads as changed after every apply, like `IN`.

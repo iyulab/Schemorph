@@ -6,8 +6,8 @@ derives from it, never the reverse). The
 single source of truth in code is `PlanRenderer.ToJsonModel`
 (`src/Schemorph.Core/Planning/PlanRenderer.cs`); keep this document and that
 method in sync. Every surface that embeds a plan — `diff --format json` output,
-the `plan` property of the `apply --format json` envelope — serializes this exact
-shape.
+the `plan` property of the `apply --format json` and `status --format json` envelopes
+(and of the MCP tools that mirror them) — serializes this exact shape.
 
 ## Versioning
 
@@ -24,7 +24,7 @@ Current version: **`1.12`**.
 | Version | Change |
 |---|---|
 | `1.12` | Adds `online[]` (additive) — the statements of the **online stage**, which an apply run with the online option executes **after** the transactional stages have committed, each on its own and outside any transaction: each has `objectName` and `sql`, in the order they run. Empty unless the plan was computed with the option. The statements also appear, last, in their object's `changes[].sql`; `online[]` is what marks them as not part of the atomic apply. **`planHash` binds them** (tagged `online`); a plan computed without the option hashes exactly as under 1.11, and a hash from a `diff` given the option only gates an apply given it too |
-| `1.11` | Adds `pre[]` (additive) — the pre-stage scripts the apply would run **before** the declarative stage, by `fileName` and `checksum`, in run order. The plan's changes are computed as of after them. **`planHash` binds them** (tagged by stage: the same file as a pre-stage script and as a migration hashes differently). A plan with none hashes exactly as under 1.10 |
+| `1.11` | Adds `pre[]` (additive) — the pre-stage scripts the apply would run **before** the declarative stage, by `fileName` and `checksum`, in run order. The plan's changes are computed as of after them where the provider can (PostgreSQL); where it cannot (SQL Server — the engine compares on a connection of its own), the plan is the pre-stage alone, with no changes and `SCHEMORPH014`, and the next `diff` plans the rest. **`planHash` binds them** (tagged by stage: the same file as a pre-stage script and as a migration hashes differently). A plan with none hashes exactly as under 1.10 |
 | `1.10` | Adds `migrations[]` (additive) — the versioned migrations the apply would run after the declarative stage, by `fileName` and `checksum` (SHA-256 of the file text, the value the history ledger records). Present when `diff` or `apply` is given a migrations directory; empty otherwise and when none is pending. **`planHash` binds them**: a migration edited or added after review moves the hash, so `apply --expect-plan` refuses it (`plan_mismatch`) instead of running unreviewed SQL. A plan with no pending migrations hashes exactly as under 1.9, so a hash captured then still matches. An apply that runs migrations must be gated on a hash from a `diff` given the same directory |
 | `1.9` | Adds `excluded[].statements` (additive). A provider that can separate a change's data-losing statements from the rest (PostgreSQL: a column the desired state no longer declares) now withholds only those when destructive changes are not enabled — the object then appears in `changes` (a `warning` action whose `sql` is what runs) **and** in `excluded`, and this field quotes the withheld statements. Null when the whole object is excluded, as before. `planHash` is computed as before; it moves only for a plan that now withholds part of a change instead of all of it, because that plan executes something different |
 | `1.8` | Adds `changes[].statementCount` (additive). `changes.Count` is an object count, not a size — several statements against one object (e.g. three `CREATE INDEX` on the same table) fold into a single `alter` entry, so a consumer summing plan size from `changes.Count` alone always undercounts. `statementCount` says how many statements that entry's `sql` runs. Computed by the provider that attributed `sql` — mirrors its nullability exactly (present iff `sql` is). **`planHash` is unchanged** — it describes the same executed text `sql` already binds, not a different execution; a hash captured under ≤1.7 still matches |
@@ -35,13 +35,13 @@ Current version: **`1.12`**.
 | `1.4` | `planHash` now binds the **executed script text** — the declarative update script the apply runs, plus each change's `sql` — in addition to the action shape. Bugfix: the action tuples are an object-level summary, so two plans that touch the same objects with the same operations but different DDL (a column added vs. only a constraint re-added) used to share a hash; the gate now tells them apart. No JSON field changed — the plan document is byte-identical to 1.3 — but the same plan hashes to a new value, so a hash captured under ≤1.3 no longer matches (it fails closed: the apply refuses rather than running unreviewed DDL). The update-script text itself is not embedded in the JSON; reviewers read it via the review script / `diff --format sql` |
 | `1.5` | `changes[].sql` is populated on **every** provider's declarative changes (additive — the field was reserved as `null` since 1.0 and stayed null wherever a provider had no attribution). Two consequences worth stating: the safety lint that reads those slices (`SCHEMORPH101`, `SCHEMORPH102`) now has something to read on plans where it previously had nothing, so a plan can carry warnings it did not carry before; and **every** plan hashes to a new value — partly because `planHash` binds each change's `sql` (since 1.4) and the field went from `null` to text, and partly because the fingerprint's own parts are now delimited by characters its inputs cannot contain, where before two of the delimiters (a pipe, a newline) were characters SQL text can hold. A hash captured earlier fails closed — the apply refuses rather than running unreviewed DDL. No JSON field changed either way: `planHash` is opaque to consumers, who compare it and pass it back rather than recompute it |
 | `1.6` | Adds `excluded[]` — objects the engine's update script contains statements for that the plan does not execute (Schemorph's own history ledger, and destructive changes gated out of the plan). Purely additive: the field is always present, empty when the plan runs everything its script contains, and **`planHash` is unchanged** — it is derived from the actions and script the hash already binds, and a plan's identity must not move because it started explaining itself better. A hash captured under 1.5 still matches. Consumers that treated a script statement as proof of execution should read this field: the review document now names the same objects above the script |
-| `1.7` | Adds `messages[].objectName` (additive — the field was reserved as absent/`null` before). A plan-level warning about a specific change (`SCHEMORPH001`, `SCHEMORPH101`–`103`, `SCHEMORPH107`, `SCHEMORPH108`) already named that change in its prose; a consumer could not previously ask "which entry in `changes[]` does this message belong to" without parsing English. `objectName` matches a `changes[].objectName` for these, and stays absent on messages that are not about one object (an engine-level diagnostic, a desired-state file problem). **`planHash` is unchanged** — `messages` was never a hash input (§ Fields, `planHash`); a hash captured under ≤1.6 still matches |
+| `1.7` | Adds `messages[].objectName` (additive — the field was reserved as absent/`null` before). A plan-level warning about a specific change (`SCHEMORPH001`, `SCHEMORPH011`, `SCHEMORPH012`, `SCHEMORPH015`, `SCHEMORPH101`–`103`, `SCHEMORPH107`, `SCHEMORPH108`) already named that change in its prose; a consumer could not previously ask "which entry in `changes[]` does this message belong to" without parsing English. `objectName` matches a `changes[].objectName` for these, and is `null` on messages that are not about one object (an engine-level diagnostic, a desired-state file problem). **`planHash` is unchanged** — `messages` was never a hash input (§ Fields, `planHash`); a hash captured under ≤1.6 still matches |
 
 ## Shape
 
 ```json
 {
-  "formatVersion": "1.9",
+  "formatVersion": "1.12",
   "planHash": "bd270dd7f6ba…(64 hex)",
   "atomicity": "partial",
   "hasChanges": true,
@@ -67,9 +67,13 @@ Current version: **`1.12`**.
     }
   ],
   "messages": [
-    { "severity": "Warning", "code": "SCHEMORPH005", "text": "Skipped ..." },
+    { "severity": "Warning", "code": "SCHEMORPH005", "text": "Skipped ...", "objectName": null },
     { "severity": "Warning", "code": "SCHEMORPH102", "text": "dbo.Category: this change rebuilds the table ...", "objectName": "dbo.Category" }
-  ]
+  ],
+  "excluded": [],
+  "migrations": [],
+  "pre": [],
+  "online": []
 }
 ```
 
@@ -80,10 +84,10 @@ Current version: **`1.12`**.
 | `formatVersion` | string | Format version (see Versioning above) |
 | `planHash` | string | SHA-256 fingerprint of exactly what would execute: each change's name, type, actions and risk in plan order, **plus the executed script** — the declarative update script and each change's `sql`, whatever its kind (since 1.4). Messages, `explanation` and `atomicity` are excluded (they describe a plan, they are not what it runs). Pass to `apply --expect-plan <hash>` (or MCP `schemorph_apply.expectedPlanHash`) to guarantee the apply runs the reviewed plan or refuses (`plan_mismatch`) |
 | `atomicity` | string | What an apply of this plan guarantees on partial failure: `partial` (stages commit independently; a failure leaves earlier stages applied — SQL Server's mode) or `transactional` (the apply lands whole or not at all; only claimed where the tool owns the transaction boundary). See [failure-semantics.md](failure-semantics.md). Excluded from `planHash` |
-| `hasChanges` | bool | `true` when `changes` is non-empty; pairs with exit code 2 on `diff` |
+| `hasChanges` | bool | `true` when `changes` is non-empty. Not the same as `diff`'s exit code 2, which also counts a pending migration or pre-stage script (§ Relationship to exit codes) |
 | `hasDestructiveChanges` | bool | `true` when any change carries `risk: "destructive"`. It reports what the plan still holds, not what the diff found — so a plan whose destructive change was **gated out** reads `false`, because gating is what removed it from `changes`. A caller that stops on this field alone therefore does not stop on the one plan it most needs to read: the refusal. Gate on `messages[]` carrying `SCHEMORPH001`, or on a non-empty `excluded[]` (since 1.6); this field answers the narrower question of whether a destructive change is about to execute — which is why it pairs with `--allow-destructive`, not with review |
 | `changes` | array | One entry per planned change, in plan order (redefines last — they execute after the declarative publish) |
-| `changes[].objectName` | string | Fully qualified object name (`schema.object`) |
+| `changes[].objectName` | string | The object's name as the provider reports it: schema-qualified on SQL Server (`dbo.Orders`); on PostgreSQL, which works in one target schema, the name within it (`orders`) |
 | `changes[].objectType` | string | Provider-raw object type (`Table`, `View`, `Procedure`, ...) |
 | `changes[].actions` | string[] | What will be done, in order. Today always one verb; composite operations (e.g. a rebuild = `["drop", "create"]`) become expressible without a breaking change |
 | `changes[].risk` | string | `safe` \| `warning` \| `destructive` (design principle §4: destructive = the change loses data that cannot be recomputed — a DROP of an object that holds data, or an ALTER that removes a column the desired state no longer declares) |
@@ -91,7 +95,7 @@ Current version: **`1.12`**.
 | `changes[].statementCount` | int? | How many statements `sql` executes (since 1.8). Present exactly when `sql` is (`null` on the same unattributed cases). One `alter` entry can fold several statements against the same object — e.g. three `CREATE INDEX` on one table — so `changes.Count` alone always undercounts a plan's real size; sum this field instead. Excluded from `planHash`: it describes `sql`, it is not a different execution |
 | `changes[].explanation` | string? | Deterministic rationale for the change: why it is planned and how it will be performed (e.g. checksum-difference reasoning on redefines, data-loss statement on destructive drops). Descriptive only: excluded from `planHash` |
 | `messages` | array | Diagnostics attached to the plan (gated-out destructive changes, skipped non-model files, engine warnings) — see [errors.md § Provider messages](errors.md#provider-messages) |
-| `messages[].objectName` | string? | The `changes[].objectName` this message is about, when it is about one (since 1.7). Absent on messages that are not about a single object — an engine-level diagnostic, or a desired-state file problem raised before a plan exists. Excluded from `planHash` (messages always are) |
+| `messages[].objectName` | string? | The `changes[].objectName` this message is about, when it is about one (since 1.7). `null` on messages that are not about a single object — an engine-level diagnostic, or a desired-state file problem raised before a plan exists. Excluded from `planHash` (messages always are) |
 | `excluded` | array | Objects the update script has statements for that this plan will **not** execute (since 1.6). Distinct from an apply's excluded changes: those are changes the plan held and the run left out, whereas these never became actions. Present and empty when there are none, so "nothing excluded" is distinguishable from "this version does not report it". Excluded from `planHash` |
 | `migrations` | array | Pending versioned migrations the apply would run, in run order (since 1.10). Empty when no migrations directory was given or nothing is pending. **Bound by `planHash`** |
 | `migrations[].fileName` | string | The migration's file name (`V####__description.sql`) |
@@ -100,7 +104,7 @@ Current version: **`1.12`**.
 | `online` | array | The online stage's statements, in run order (since 1.12): statements an apply run with the online option executes after the transactional stages have committed, each on its own — a concurrent index build, the validation of a constraint the transactional script added `NOT VALID`. Empty unless the plan was computed with the option. **Not atomic**: if one fails, the earlier stages stay committed. **Bound by `planHash`** |
 | `online[].objectName` | string | The object whose change the statement is part of (a `changes[].objectName`) |
 | `online[].sql` | string | The statement, exactly as it runs |
-| `excluded[].objectName` | string | Fully qualified object name (`schema.object`) |
+| `excluded[].objectName` | string | The object's name, as in `changes[].objectName` |
 | `excluded[].reason` | string | Why it does not execute, in the reviewer's terms — what the tool does with the object, not which branch dropped it |
 | `excluded[].statements` | string? | The withheld statements, when only part of the object's change is withheld (since 1.9). The object is then usually also in `changes`, so its name alone no longer says which of its statements do not run. A provider that keeps a dropped column out of the comparison (SQL Server) reports the drop here too: the update script is that of the comparison with the column kept, so the statement is in no other field, and the object is in `changes` only if something else in it changes. It can hold more than one statement: what only the kept column uses (its alias type, the sequence a default draws from, the function a computed column calls) cannot be dropped while the column stays, so their drops are reported with the column's. `null` when the whole object is excluded |
 
@@ -118,6 +122,7 @@ New verbs may appear in minor versions; consumers should treat an unknown verb a
 
 ## Relationship to exit codes
 
-`diff` exits `2` when `hasChanges` is true, `0` when false, `1` on error (see
+`diff` exits `2` when an apply would run something — `hasChanges` is true, or
+`migrations` or `pre` is not empty — `0` when it would run nothing, `1` on error (see
 [errors.md](errors.md)). Agents can branch on the exit code without parsing, or
 parse the plan for the detail.
