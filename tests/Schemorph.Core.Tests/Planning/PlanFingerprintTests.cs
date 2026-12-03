@@ -192,15 +192,44 @@ public class PlanFingerprintTests
         Assert.NotEqual(PlanFingerprint.Compute(addA), PlanFingerprint.Compute(addB));
     }
 
-    // Pending migrations run in the same apply as the plan, so they are part of what it executes.
-    [Fact]
-    public void A_plan_with_no_pending_migrations_hashes_as_it_did_before_migrations_were_bound()
-    {
-        var plan = PlanWith("ALTER TABLE s.\"T\" ADD COLUMN a int;",
-            new PlanAction("s.T", "Table", PlanOperation.Alter, RiskLevel.Safe));
+    // A hash reviewed before a field was bound must still gate a plan that does not use it. Comparing a plan with an
+    // explicitly empty list against the default proves nothing (both are empty); these restate each earlier formula.
+    private const char Field = '';
+    private const char Record = '';
 
-        Assert.Equal(PlanFingerprint.Compute(plan),
-            PlanFingerprint.Compute(plan with { Migrations = Array.Empty<PlanMigration>() }));
+    private static string Shape(PlanAction a) =>
+        string.Join(Field, a.ObjectName, a.ObjectType, a.Operation.ToString(), a.Risk.ToString(), a.Sql);
+
+    [Fact]
+    public void A_plan_with_no_pending_migrations_hashes_by_the_formula_from_before_migrations_were_bound()
+    {
+        var action = new PlanAction("s.T", "Table", PlanOperation.Alter, RiskLevel.Safe, "ALTER TABLE s.\"T\" ADD COLUMN a int;");
+        var plan = PlanWith("ALTER TABLE s.\"T\" ADD COLUMN a int;", action);
+
+        Assert.Equal(ContentChecksum.Compute($"{Shape(action)}{Record}ALTER TABLE s.\"T\" ADD COLUMN a int;"),
+            PlanFingerprint.Compute(plan));
+    }
+
+    [Fact]
+    public void A_plan_with_migrations_and_no_pre_stage_scripts_hashes_by_the_formula_from_before_pre_stage_scripts_were_bound()
+    {
+        var action = new PlanAction("s.T", "Table", PlanOperation.Alter, RiskLevel.Safe);
+        var plan = PlanWith("SCRIPT", action) with { Migrations = [new PlanMigration("V1__seed.sql", "aaaa")] };
+
+        Assert.Equal(ContentChecksum.Compute($"{Shape(action)}{Record}SCRIPT{Record}migration{Field}V1__seed.sql{Field}aaaa"),
+            PlanFingerprint.Compute(plan));
+    }
+
+    // "each change's name, type, actions and risk" (docs/plan-format.md): every part of the summary moves the hash alone.
+    [Fact]
+    public void A_change_of_risk_alone_or_of_operation_alone_moves_the_hash()
+    {
+        var baseline = PlanWith("SCRIPT", new PlanAction("s.T", "Table", PlanOperation.Alter, RiskLevel.Warning, "X"));
+        var riskier = PlanWith("SCRIPT", new PlanAction("s.T", "Table", PlanOperation.Alter, RiskLevel.Destructive, "X"));
+        var dropped = PlanWith("SCRIPT", new PlanAction("s.T", "Table", PlanOperation.Drop, RiskLevel.Warning, "X"));
+
+        Assert.NotEqual(PlanFingerprint.Compute(baseline), PlanFingerprint.Compute(riskier));
+        Assert.NotEqual(PlanFingerprint.Compute(baseline), PlanFingerprint.Compute(dropped));
     }
 
     [Fact]
@@ -239,14 +268,5 @@ public class PlanFingerprintTests
         Assert.NotEqual(
             PlanFingerprint.Compute(plan with { PreScripts = [script] }),
             PlanFingerprint.Compute(plan with { Migrations = [script] }));
-    }
-
-    [Fact]
-    public void A_plan_with_no_pending_pre_stage_scripts_hashes_as_before()
-    {
-        var plan = PlanWith(updateScript: null) with { Migrations = [new PlanMigration("V1__seed.sql", "aaaa")] };
-
-        Assert.Equal(PlanFingerprint.Compute(plan),
-            PlanFingerprint.Compute(plan with { PreScripts = Array.Empty<PlanMigration>() }));
     }
 }
