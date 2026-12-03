@@ -122,6 +122,48 @@ public class ViewRedefineDropAndCreateTests
         Assert.DoesNotContain("DROP VIEW", view.ApplyScript, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// The refusal is not limited to another schema's view: whatever PostgreSQL records as depending on the view blocks
+    /// the drop the same way - a rule on another schema's table whose action reads it, and a function whose SQL-standard
+    /// body (<c>RETURN …</c>, not a quoted string) reads it. Neither is the desired state's to drop or to put back.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("rule")]
+    [InlineData("routine body")]
+    public async Task A_rule_or_a_routine_body_outside_the_desired_state_is_refused_like_a_view(string dependent)
+    {
+        await using var live = await PostgresTestSchema.CreateAsync("""
+            CREATE TABLE t (a int, b int, created_at timestamptz);
+            CREATE VIEW v AS SELECT a, b, created_at FROM t;
+            """);
+        await using var other = await PostgresTestSchema.CreateAsync(dependent == "rule"
+            ? $"""
+              CREATE TABLE log (a int);
+              CREATE RULE copy_a AS ON INSERT TO log DO ALSO SELECT a FROM "{live.Name}".v;
+              """
+            : $"""
+              CREATE FUNCTION count_v() RETURNS bigint LANGUAGE sql
+              RETURN (SELECT count(*) FROM "{live.Name}".v);
+              """);
+        var url = new NpgsqlConnectionStringBuilder(PostgresTestSchema.ServerUrl!) { SearchPath = live.Name }
+            .ConnectionString;
+
+        var analysis = PostgresProgrammables.Analyze(new[]
+        {
+            new ProgrammableFile("v.sql", "CREATE VIEW v AS SELECT a, b, c, created_at FROM t;"),
+        });
+        var modelTexts = new[] { "CREATE TABLE t (a int, b int, c int, created_at timestamptz);" };
+
+        var refined = await ViewRedefinePlanner.RefineAsync(
+            analysis, modelTexts, url, live.Name, CancellationToken.None);
+
+        var error = Assert.Single(refined.Messages);
+        Assert.Equal("SCHEMORPH010", error.Code);
+        Assert.Contains("outside the desired state", error.Text);
+        var view = Assert.Single(refined.Objects);
+        Assert.DoesNotContain("DROP VIEW", view.ApplyScript, StringComparison.OrdinalIgnoreCase);
+    }
+
     [SkippableFact]
     public async Task An_undeclared_reader_in_the_schema_is_left_to_the_declarative_drop()
     {

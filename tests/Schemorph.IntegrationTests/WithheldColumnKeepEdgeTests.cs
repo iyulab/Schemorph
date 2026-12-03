@@ -180,6 +180,37 @@ public sealed class WithheldColumnKeepEdgeTests : IDisposable
         Assert.Equal(1, Count("SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID('dbo.Items') AND name = 'IX_Items_Name_Tag'"));
     }
 
+    /// <summary>
+    /// A CHECK on the withheld column stays with it - a column check and a table check that reads it with another column - so
+    /// code that no longer knows the column cannot write a row the constraint was there to refuse.
+    /// </summary>
+    [SkippableFact]
+    public async Task A_check_on_the_withheld_column_stays_with_it()
+    {
+        Write("Items", """
+                Id INT NOT NULL PRIMARY KEY,
+                Name NVARCHAR(50) NOT NULL,
+                Qty INT NOT NULL CONSTRAINT DF_Items_Qty DEFAULT 1 CONSTRAINT CK_Items_Qty CHECK (Qty > 0),
+                CONSTRAINT CK_Items_Name_Qty CHECK (Qty < 100 OR Name <> N'small')
+            """);
+        await Create();
+        _db.Execute("INSERT INTO dbo.Items (Id, Name, Qty) VALUES (1, N'alpha', 5);");
+
+        Write("Items", """
+                Id INT NOT NULL PRIMARY KEY,
+                Name NVARCHAR(50) NOT NULL
+            """);
+        Write("Parts", PartsOfItems);
+
+        var plan = await DiffKeeping();
+        AssertKeptAndDependentRan(plan);
+        await ApplyKeeping(plan);
+
+        Assert.Equal(1, ColumnCount("Items", "Qty"));
+        Assert.Equal(2, Count("SELECT COUNT(*) FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.Items') AND name IN ('CK_Items_Qty', 'CK_Items_Name_Qty')"));
+        Assert.Equal(5, Count("SELECT Qty FROM dbo.Items WHERE Id = 1"));
+    }
+
     [SkippableFact]
     public async Task A_foreign_key_on_the_withheld_column_stays_while_its_target_is_still_declared()
     {
