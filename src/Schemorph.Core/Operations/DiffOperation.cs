@@ -83,11 +83,13 @@ public static class DiffOperation
                 catch (Exception ex)
                 {
                     // The engine aborts the transaction on the first failure; nothing after it can be read.
-                    var detail = EngineErrors.Find(provider, ex)?.Describe() ?? ex.Message;
+                    // The engine's code rides on the message, so the error envelope carries it as on every other stage.
+                    var engine = EngineErrors.Find(provider, ex);
                     return new DiffResult(null, new[]
                     {
                         new RawMessage("Error", "pre_stage_failed",
-                            $"Pre-stage script {script.FileName} failed against the database: {detail}"),
+                            $"Pre-stage script {script.FileName} failed against the database: {engine?.Describe() ?? ex.Message}",
+                            engine?.Info),
                     }, FailureStage.DesiredState);
                 }
             }

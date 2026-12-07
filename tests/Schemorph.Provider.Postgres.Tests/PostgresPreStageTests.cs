@@ -2,6 +2,7 @@ using Npgsql;
 using Schemorph.Core.Migrations;
 using Schemorph.Core.Operations;
 using Schemorph.Core.Planning;
+using Schemorph.Core.Providers;
 
 namespace Schemorph.Provider.Postgres.Tests;
 
@@ -161,7 +162,10 @@ public class PostgresPreStageTests : IAsyncLifetime
 
         var diff = await DiffAsync(withPre: true);
         Assert.False(diff.Success);
-        Assert.Contains(diff.Errors, e => e.Code == "pre_stage_failed" && e.Text.Contains("V2__broken.sql"));
+        var failed = Assert.Single(diff.Errors, e => e.Code == "pre_stage_failed");
+        Assert.Contains("V2__broken.sql", failed.Text);
+        // The engine's own code reaches the envelope (docs/errors.md, "Engine errors"), as on the other stages.
+        Assert.Equal(new EngineErrorInfo("42P01", Translated: true), failed.Engine);
         Assert.True(await ExistsAsync("Assets"));
 
         var outcome = await ApplyOperation.RunAsync(_provider, _ledger,

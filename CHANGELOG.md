@@ -5,6 +5,23 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Fixed
+
+- **A pre-stage script the engine refuses during `diff` (or `status`) carries `engine`.** The error envelope named the engine's
+  code (`engine.code`, `engine.translated`) on every other stage, but a failing `--pre` script during a diff was reported as
+  `invalid_desired_state` without it, so a caller branching on the engine's code could not.
+
+### Documentation
+
+- `errors.md` matches the envelopes the code writes: a translated engine error follows the engine's message in `message`
+  (only a failure with no hint of its own carries it as `hint`), and the untranslated marker follows the message rather than
+  ending it; the engine example is the shape a diff actually writes; `committed` always has `pre`, which counts what committed
+  (zero under `transactional`); `pre` and `online` are stages that leave work behind; `not_implemented` is a provider declining
+  an option, not an unimplemented verb; `invalid_arguments` also covers an unknown option or a value the verb does not take;
+  an unknown verb exits 1 with the usage text rather than an envelope.
+
 ## 0.27.0 — 2026-12-07
 
 ### Added
