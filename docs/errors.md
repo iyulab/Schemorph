@@ -12,7 +12,7 @@ Terraform's `-detailed-exitcode` convention:
 | Exit | Meaning |
 |---|---|
 | `0` | Success; for `diff`, additionally: no changes pending |
-| `1` | Error (an `error` envelope was written to stderr) |
+| `1` | Error (an `error` envelope was written to stderr; an unknown verb prints the usage text there instead) |
 | `2` | Success, and work is pending — for `diff`, anything an apply would run (a change, or a pending migration or pre-stage script); for `status`, drift or scripts waiting to run; for `apply`, only the pre-stage ran (the provider plans the rest once it is done — `SCHEMORPH014`) and running it again finishes the work |
 
 ## The error envelope
@@ -47,15 +47,15 @@ the four-field object above.
 ### Engine errors: `engine`
 
 When the failure is an error the database engine raised — a statement it refused, on any
-verb and in any apply stage — the envelope says so:
+verb and in any apply stage — the envelope says so. Here a view in the desired state reads a
+column its table no longer declares, and `diff` finds it when the engine refuses the view:
 
 ```json
 {
   "error": {
-    "kind": "execution",
-    "code": "compare_failed",
-    "message": "42703: column \"Body\" does not exist",
-    "hint": "References a column that does not exist — check the desired state for a typo, or a statement-ordering issue against a column an earlier statement should have added.",
+    "kind": "invalid_state",
+    "code": "invalid_desired_state",
+    "message": "SCHEMORPH013: NoteBodies (…/views/NoteBodies.sql): the view's file cannot be created against the desired state, so its column change cannot be checked — 42703: column \"Body\" does not exist (References a column that does not exist — check the desired state for a typo, or a statement-ordering issue against a column an earlier statement should have added.)",
     "engine": { "code": "42703", "translated": true }
   }
 }
@@ -64,11 +64,11 @@ verb and in any apply stage — the envelope says so:
 - **`engine.code`** — the engine's own code: a PostgreSQL SQLSTATE, or `Msg <number>`
   for SQL Server.
 - **`engine.translated`** — whether Schemorph knows what the code means for a schema
-  operation. When it does, the translation is the `hint` (on an apply stage, whose hint
-  reports what committed, it follows the engine's message instead). When it does not,
-  the message ends with **`untranslated engine error`**: the text is the database's,
-  passed through unchanged, and no hint is guessed — the rule above applies to engine
-  errors too.
+  operation. When it does, the translation follows the engine's message, in `message`;
+  only a failure that has no hint of its own (one not reported by a stage) carries it as
+  the `hint`. When it does not, the engine's message is followed by
+  **`untranslated engine error`**: the text is the database's, passed through unchanged,
+  and no hint is guessed — the rule above applies to engine errors too.
 
 Translations are curated per provider for the codes a schema operation actually hits —
 the same classes in both: constraint violations against existing rows, missing or
@@ -92,14 +92,14 @@ depends on where it stopped. A failed apply says so:
     "message": "Migration V7__backfill.sql failed: Invalid object name 'dbo.NoSuchTable'.",
     "hint": "Committed before the failure: 8 declarative change(s), 23 re-definition(s), 0 migration(s). Fix the failing object and re-run — apply is convergent; see docs/failure-semantics.md.",
     "stage": "migration",
-    "committed": { "declarative": 8, "redefines": 23, "migrations": 0 }
+    "committed": { "declarative": 8, "redefines": 23, "migrations": 0, "pre": 0 }
   }
 }
 ```
 
 - **`stage`** — `desiredState` failures and `planMismatch` never reach the database,
-  so they carry no stage; `redefine` and `migration` are the stages that can leave
-  work behind. The declarative publish is one transaction: it commits fully or not
+  so they carry no stage; `pre`, `redefine`, `migration` and `online` are the stages that
+  can leave work behind. The declarative publish is one transaction: it commits fully or not
   at all. Under `atomicity: "transactional"` (PostgreSQL) there is a fourth stage,
   `commit`: every strategy ran inside one session and only the session's own
   commit failed to confirm, so `committed` counts what *ran*, not what is known to
@@ -137,14 +137,14 @@ only points at the variable.
 | `usage` | The invocation is wrong (missing/invalid arguments or paths) | Fix the command line |
 | `invalid_state` | The desired-state files — or their relationship to recorded history — are wrong | Edit the files; retrying unchanged will fail identically |
 | `execution` | The operation failed against the database (connectivity, engine errors) | Inspect the message; retrying can help (apply is safe to re-run, see ADR-0004) |
-| `unsupported` | The verb/feature is not implemented | See [limitations](limitations.md) for what Schemorph does not do |
+| `unsupported` | The provider does not support what was asked of it | See [limitations](limitations.md) for what Schemorph does not do |
 | `internal` | A code not yet classified — a Schemorph bug if ever observed | Report it |
 
 ## Codes
 
 | Code | Kind | Emitted when |
 |---|---|---|
-| `invalid_arguments` | `usage` | Required options missing — over MCP, a tool call that leaves out a required argument (the message names each one) |
+| `invalid_arguments` | `usage` | Required options missing, an unknown option, or an option value the verb does not take (e.g. `--format sql` outside `diff`) — over MCP, a tool call that leaves out a required argument (the message names each one) |
 | `schema_dir_not_found` | `usage` | `--desired` directory does not exist |
 | `migrations_dir_not_found` | `usage` | `--migrations` directory does not exist |
 | `pre_dir_not_found` | `usage` | `--pre` directory does not exist |
@@ -155,14 +155,14 @@ only points at the variable.
 | `redefine_execution_failed` | `execution` | A re-definition script failed against the database. Carries `stage` and `committed`; under `partial` atomicity the declarative publish had already committed, under `transactional` the session was rolled back and `committed` is zero |
 | `migration_execution_failed` | `execution` | A migration script failed against the database. Carries `stage` and `committed` |
 | `online_execution_failed` | `execution` | `apply --online` (PostgreSQL): a statement of the online stage failed after the transactional stages had committed. Carries `stage` (`online`) and `committed`; those stages **stay committed** (never rolled back). The message says how many online statements completed. Re-running the same apply converges - the failed statement leaves an invalid index or a `NOT VALID` constraint that the next plan sees ([failure-semantics.md](failure-semantics.md#the-online-stage-runs-after-the-commit)) |
-| `pre_stage_execution_failed` | `execution` | A pre-stage script failed against the database during `apply`. Carries `stage` (`pre`) and `committed` (`pre` counts the scripts that ran). In `diff`, a failing pre-stage script is reported as `invalid_desired_state` with message code `pre_stage_failed` |
+| `pre_stage_execution_failed` | `execution` | A pre-stage script failed against the database during `apply`. Carries `stage` (`pre`) and `committed` (`pre` counts the scripts that committed — zero under `transactional`, where the session was rolled back). In `diff`, a failing pre-stage script is reported as `invalid_desired_state` with message code `pre_stage_failed` |
 | `commit_failed` | `execution` | `atomicity: "transactional"` only: every strategy ran, but the session's own commit did not confirm (e.g. the connection dropped between the last statement and the acknowledgement). Carries `stage: "commit"` and `committed`; whether the database actually kept the work is unknown — see [failure-semantics.md](failure-semantics.md#commit-acknowledgement-failures) |
 | `plan_mismatch` | `invalid_state` | `apply --expect-plan` (or MCP `expectedPlanHash`): the plan computed at apply time differs from the reviewed fingerprint — nothing was applied; re-run `diff`, review, retry with the new hash |
 | `compare_failed` | `execution` | `diff` could not compare (connection, engine error) |
 | `apply_failed` | `execution` | `apply` failed (publish errors, script failure, connection) |
 | `inspect_failed` | `execution` | `inspect` failed |
 | `review_script_unavailable` | `execution` | `diff --format sql`: the plan has declarative changes but no update script was produced for them. No document is emitted — a partial approval artifact is worse than none. The cause is provider-specific, so the message echoes the diagnostic codes the plan carries (e.g. `SCHEMORPH002`) rather than asserting one |
-| `not_implemented` | `unsupported` | The verb exists but is not implemented yet |
+| `not_implemented` | `unsupported` | The provider does not support an option it was given (e.g. `--online` or `--lock-timeout` on SQL Server); the hint names what it does support, when it declares that |
 
 ## Provider messages
 
