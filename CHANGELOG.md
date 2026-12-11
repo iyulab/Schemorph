@@ -13,6 +13,10 @@ change **additively**: consumers must ignore properties they do not know.
   code (`engine.code`, `engine.translated`) on every other stage, but a failing `--pre` script during a diff was reported as
   `invalid_desired_state` without it, so a caller branching on the engine's code could not.
 
+### Changed
+
+- Microsoft.Extensions.Hosting and System.Security.Cryptography.Pkcs references move from 10.0.14 to 10.0.16.
+
 ### Documentation
 
 - `errors.md` matches the envelopes the code writes: a translated engine error follows the engine's message in `message`
