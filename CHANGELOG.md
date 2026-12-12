@@ -13,6 +13,9 @@ change **additively**: consumers must ignore properties they do not know.
   the `status` envelope (and the MCP `status` tool) was computed without the migrations directory, so `migrations[]` was
   empty and `planHash` differed from `diff`'s for the same directories — an `apply --expect-plan` given that hash was refused
   (`plan_mismatch`). The text output lists the pending files once, with the plan.
+- **The `schemorph` tool starts on a newer major .NET runtime.** The tool targets .NET 10 and declared no roll-forward, so
+  on a machine with only a newer runtime (e.g. an SDK 11 container image) it stopped with "framework 10.0.0 not found". It
+  now rolls forward to the next major runtime when 10 is absent.
 
 ## 0.27.1 — 2026-12-12
 

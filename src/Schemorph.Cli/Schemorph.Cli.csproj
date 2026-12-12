@@ -19,6 +19,9 @@
   <PropertyGroup>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>schemorph</ToolCommandName>
+    <!-- A global tool runs on whatever runtime the machine has; without this it starts only
+         where the 10.0 runtime is installed (an SDK 11 image carries only runtime 11). -->
+    <RollForward>Major</RollForward>
     <PackageId>Schemorph</PackageId>
     <Version>0.1.0-dev</Version>
     <Description>Declarative, SQL-first schema management for SQL Server: diff for structure, idempotent re-definition for programmable objects, versioned migrations for data — one plan, one history ledger, agent-friendly output.</Description>
