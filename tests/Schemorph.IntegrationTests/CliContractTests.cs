@@ -240,6 +240,29 @@ public sealed class CliContractTests : IDisposable
     }
 
     /// <summary>
+    /// A migration edited after it ran is refused by `status --migrations` as by `apply`: `migration_failed`, on stderr.
+    /// </summary>
+    [SkippableFact]
+    public void Status_refuses_an_applied_migration_that_was_edited_with_migration_failed()
+    {
+        using var db = new TestDatabase();
+        var schema = Directory.CreateDirectory(Path.Combine(_dir, "schema", "tables")).Parent!.FullName;
+        var migrations = Directory.CreateDirectory(Path.Combine(_dir, "migrations")).FullName;
+        File.WriteAllText(Path.Combine(schema, "tables", "dbo.T.sql"), "CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY);\nGO\n");
+        var seed = Path.Combine(migrations, "V1__seed.sql");
+        File.WriteAllText(seed, "INSERT INTO dbo.T (Id) VALUES (1);");
+        var dirs = $"--desired \"{schema}\" --migrations \"{migrations}\"";
+        var hash = System.Text.Json.Nodes.JsonNode.Parse(Run($"diff {dirs}", db.Url).StdOut)!["planHash"]!.GetValue<string>();
+        Assert.Equal(0, Run($"apply {dirs} --expect-plan {hash}", db.Url).ExitCode);
+
+        File.WriteAllText(seed, "INSERT INTO dbo.T (Id) VALUES (2);");
+        var status = Run($"status {dirs}", db.Url);
+
+        Assert.Equal(1, status.ExitCode);
+        Assert.Equal("migration_failed", JsonDocument.Parse(status.StdErr).RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    /// <summary>
     /// `status --pre`: a pre-stage script waiting to run is pending work — exit 2, named in the output — and once
     /// the apply has run it, status is 0 with the same directory passed.
     /// </summary>
