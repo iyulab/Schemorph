@@ -322,12 +322,7 @@ async Task<int> RunApply(string[] args, string format)
                     completed = onlineRun.Completed.Count,
                     total = onlineRun.Total,
                 },
-            }, new JsonSerializerOptions
-            {
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
-                WriteIndented = true,
-            }));
+            }, PlanRenderer.JsonOptions));
         }
         else
         {
@@ -468,12 +463,7 @@ async Task<int> RunStatus(string[] args, string format)
                     ignoredFiles = status.Migrations.IgnoredFiles,
                     warnings = status.Migrations.Warnings,
                 },
-            }, new JsonSerializerOptions
-            {
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
-                WriteIndented = true,
-            }));
+            }, PlanRenderer.JsonOptions));
         }
         else
         {

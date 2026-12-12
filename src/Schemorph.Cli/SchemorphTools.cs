@@ -396,11 +396,8 @@ internal sealed class SchemorphTools
         }
     }
 
-    private static readonly JsonSerializerOptions ResultJson = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
-    };
+    // The plan contract's settings (PlanRenderer.JsonOptions), compact.
+    private static readonly JsonSerializerOptions ResultJson = new(PlanRenderer.JsonOptions) { WriteIndented = false };
 
     private static string? ResolveUrl() => Environment.GetEnvironmentVariable("SCHEMORPH_URL");
 

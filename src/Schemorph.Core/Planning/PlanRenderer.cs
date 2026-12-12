@@ -11,7 +11,12 @@ namespace Schemorph.Core.Planning;
 /// </summary>
 public static class PlanRenderer
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    /// <summary>
+    /// The serializer settings of the plan contract (camelCase names and enum values). Every surface that embeds
+    /// <see cref="ToJsonModel"/> in a larger document serializes that document with these, so the embedded plan is the
+    /// same text <see cref="ToJson"/> writes; a surface may change only the indentation.
+    /// </summary>
+    public static JsonSerializerOptions JsonOptions { get; } = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
