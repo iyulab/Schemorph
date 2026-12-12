@@ -27,7 +27,7 @@ Copy the structure of an existing ADR: Status, Date, Context (the forces at play
 
 ## Development
 
-Requires the .NET 10 SDK. A reachable database of the provider you are touching is needed for end-to-end runs; both are available as containers (below).
+Requires the .NET 11 SDK (`global.json`); the projects target net10.0, so the tests also need the .NET 10 runtime. A reachable database of the provider you are touching is needed for end-to-end runs; both are available as containers (below).
 
 ```bash
 dotnet build Schemorph.slnx        # build everything
