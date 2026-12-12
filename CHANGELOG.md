@@ -5,6 +5,15 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Fixed
+
+- **`status --migrations` carries the pending migrations in its plan, and its `planHash` is the one `diff` gives.** The plan in
+  the `status` envelope (and the MCP `status` tool) was computed without the migrations directory, so `migrations[]` was
+  empty and `planHash` differed from `diff`'s for the same directories — an `apply --expect-plan` given that hash was refused
+  (`plan_mismatch`). The text output lists the pending files once, with the plan.
+
 ## 0.27.1 — 2026-12-12
 
 ### Fixed

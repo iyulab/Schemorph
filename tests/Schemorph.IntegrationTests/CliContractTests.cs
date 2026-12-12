@@ -212,6 +212,34 @@ public sealed class CliContractTests : IDisposable
     }
 
     /// <summary>
+    /// docs/plan-format.md: the `plan` property of the `status` and `apply` envelopes is the plan `diff` writes — every
+    /// property, every name, the same values — for a plan that carries changes and a migration. (On SQL Server a waiting
+    /// pre-stage script is the whole plan, SCHEMORPH014, so it is not combined here.)
+    /// </summary>
+    [SkippableFact]
+    public void The_status_and_apply_envelopes_carry_the_plan_diff_writes()
+    {
+        using var db = new TestDatabase();
+        var schema = Directory.CreateDirectory(Path.Combine(_dir, "schema", "tables")).Parent!.FullName;
+        var migrations = Directory.CreateDirectory(Path.Combine(_dir, "migrations")).FullName;
+        db.Execute("CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY)");
+        File.WriteAllText(Path.Combine(schema, "tables", "dbo.T.sql"),
+            "CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY, Note NVARCHAR(50) NULL);\nGO\n");
+        File.WriteAllText(Path.Combine(migrations, "V1__seed.sql"), "INSERT INTO dbo.T (Id) VALUES (1);");
+        var dirs = $"--desired \"{schema}\" --migrations \"{migrations}\"";
+
+        var diff = System.Text.Json.Nodes.JsonNode.Parse(Run($"diff {dirs}", db.Url).StdOut)!;
+        var status = System.Text.Json.Nodes.JsonNode.Parse(Run($"status {dirs}", db.Url).StdOut)!["plan"];
+        var apply = Run($"apply {dirs} --expect-plan {diff["planHash"]!.GetValue<string>()}", db.Url);
+        var applied = System.Text.Json.Nodes.JsonNode.Parse(apply.StdOut)!["plan"];
+
+        Assert.NotEmpty(diff["changes"]!.AsArray());
+        Assert.NotEmpty(diff["migrations"]!.AsArray());
+        Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(diff, status), $"status plan differs:\n{status}\n---\n{diff}");
+        Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(diff, applied), $"apply plan differs:\n{applied}\n---\n{diff}");
+    }
+
+    /// <summary>
     /// `status --pre`: a pre-stage script waiting to run is pending work — exit 2, named in the output — and once
     /// the apply has run it, status is 0 with the same directory passed.
     /// </summary>

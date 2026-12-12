@@ -60,8 +60,10 @@ public static class StatusOperation
             provider, ledger, request.SchemaDir, request.ConnectionString,
             allowDestructive: true,   // status reports ALL drift, gated or not
             cancellationToken,
-            // Drift is what an apply with the same pre-stage would do: planned as of after the pending
-            // pre-stage scripts (or, where that cannot be simulated, the pre-stage alone).
+            // Drift is what an apply with the same directories would do: planned as of after the pending
+            // pre-stage scripts (or, where that cannot be simulated, the pre-stage alone), with the pending
+            // migrations in the plan — so its planHash is the one diff gives for the same directories.
+            migrationsDir: request.MigrationsDir,
             preDir: request.PreDir);
         if (!diff.Success)
         {

@@ -476,8 +476,8 @@ async Task<int> RunStatus(string[] args, string format)
             Console.WriteLine($"Ledger: {status.Ledger.TotalEntries} entr(ies) ({kinds}); {status.Ledger.Failures} failure(s); last activity {lastActivity}.");
             if (status.Migrations is { } m)
             {
+                // The pending files are listed with the plan above (they are part of it); this is the ledger's side.
                 Console.WriteLine($"Migrations: {m.PendingFiles.Count} pending, {m.AppliedCount} applied.");
-                foreach (var name in m.PendingFiles) Console.WriteLine($"  pending  {name}");
                 foreach (var name in m.IgnoredFiles) Console.WriteLine($"  ignored  {name} (name does not match V####__description.sql)");
                 foreach (var w in m.Warnings) Console.WriteLine($"  [{w.Severity}] {w.Code}: {w.Text}");
             }
