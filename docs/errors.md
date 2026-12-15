@@ -174,7 +174,7 @@ Warnings never change the exit code.
 |---|---|---|
 | `SCHEMORPH001` | Warning | Destructive change excluded from the plan (pass `--allow-destructive` to include) |
 | `SCHEMORPH002` | Warning | Update-script generation failed (plan is still valid) |
-| `SCHEMORPH003` | Error | A programmable object has no source file in the desired state |
+| `SCHEMORPH003` | Error | A programmable object's file could not be turned into its idempotent re-definition. SQL Server: the object cannot be traced back to its file. PostgreSQL: a file classified as one programmable statement cannot be re-read, described, or rendered back by the parser — the last can happen for valid SQL that uses a construct the renderer does not support. The message names the object or file; if the file is valid SQL, report it with that file |
 | `SCHEMORPH004` | Error | One file defines more than one programmable object (ADR-0002: one per file), or two files define the same one. On PostgreSQL two routine files with one name are two overloads, and refused only when their argument types are the same — or cannot be told apart before apply (`%TYPE`) |
 | `SCHEMORPH005` | Warning | File skipped: SQLCMD syntax marks it as a deploy script, not desired state |
 | `SCHEMORPH006` | Warning | File skipped: contains imperative statements (EXEC / DML) — not declarative DDL |
