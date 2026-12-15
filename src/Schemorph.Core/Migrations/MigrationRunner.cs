@@ -128,7 +128,8 @@ public sealed class MigrationRunner(IDatabaseProvider provider, ILedgerStore led
             $"{fileName}: GRANT/REVOKE/DENY — permission changes riding a migration; consider managing security separately."),
         MigrationLintSignal.NonTransactional => new RawMessage("Warning", "SCHEMORPH109",
             $"{fileName}: contains a construct that cannot run inside a transaction (e.g. CREATE INDEX CONCURRENTLY) — informational here because this provider does not run migrations inside a shared transaction."),
-        _ => new RawMessage("Warning", "SCHEMORPH106", $"{fileName}: {signal}"),
+        // A signal with no code of its own is a missing row here, not a permission change.
+        _ => throw new ArgumentOutOfRangeException(nameof(signal), signal, "Migration lint signal without a warning code."),
     };
 
     public async Task<MigrationRunResult> RunAsync(
