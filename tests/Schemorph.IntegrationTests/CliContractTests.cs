@@ -316,6 +316,31 @@ public sealed class CliContractTests : IDisposable
     }
 
     /// <summary>
+    /// docs/errors.md, «Warnings never change the exit code»: a desired-state file skipped with a warning
+    /// (SCHEMORPH006, seed DML) against a database that otherwise matches — the plan carries the warning, and both
+    /// `diff` and `status` still exit 0.
+    /// </summary>
+    [SkippableFact]
+    public void A_warning_alone_leaves_the_exit_code_at_0()
+    {
+        using var db = new TestDatabase();
+        var schema = Directory.CreateDirectory(Path.Combine(_dir, "schema", "tables")).Parent!.FullName;
+        db.Execute("CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY)");
+        File.WriteAllText(Path.Combine(schema, "tables", "dbo.T.sql"), "CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY);\nGO\n");
+        Directory.CreateDirectory(Path.Combine(schema, "seed"));
+        File.WriteAllText(Path.Combine(schema, "seed", "t.sql"), "INSERT INTO dbo.T (Id) VALUES (1);\n");
+
+        var diff = Run($"diff --desired \"{schema}\"", db.Url);
+        Assert.Equal(0, diff.ExitCode);
+        var plan = JsonDocument.Parse(diff.StdOut).RootElement;
+        Assert.Empty(plan.GetProperty("changes").EnumerateArray());
+        Assert.Contains(plan.GetProperty("messages").EnumerateArray(), m =>
+            m.GetProperty("code").GetString() == "SCHEMORPH006" && m.GetProperty("severity").GetString() == "Warning");
+
+        Assert.Equal(0, Run($"status --desired \"{schema}\"", db.Url).ExitCode);
+    }
+
+    /// <summary>
     /// docs/errors.md, exit `2` for `status`: drift alone — the database differs from the desired state, with no
     /// migration or pre-stage directory given — exits 2; a database that matches exits 0.
     /// </summary>
