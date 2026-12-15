@@ -247,5 +247,32 @@ public sealed class MigrationRunnerTests : IDisposable
         Assert.Contains(plan.Warnings, m => m.Code == "SCHEMORPH109" && m.Text.Contains("V1__ok.sql"));
     }
 
+    /// <summary>
+    /// docs/errors.md, «Migration lint»: each signal a provider reports is its own warning code, naming the file.
+    /// (NonTransactional is 109 only under a partial provider — the transactional case refuses the plan, above.)
+    /// </summary>
+    [Theory]
+    [InlineData(MigrationLintSignal.Truncate, "SCHEMORPH104", "TRUNCATE")]
+    [InlineData(MigrationLintSignal.UnfilteredUpdate, "SCHEMORPH105", "UPDATE without a WHERE")]
+    [InlineData(MigrationLintSignal.UnfilteredDelete, "SCHEMORPH105", "DELETE without a WHERE")]
+    [InlineData(MigrationLintSignal.PermissionChange, "SCHEMORPH106", "GRANT/REVOKE/DENY")]
+    [InlineData(MigrationLintSignal.NonTransactional, "SCHEMORPH109", "cannot run inside a transaction")]
+    public async Task Each_lint_signal_is_its_documented_warning(MigrationLintSignal signal, string code, string says)
+    {
+        WriteMigration("V1__x.sql", "SELECT 1;");
+        _provider.LintSignals.Add(signal);
+
+        var plan = await Runner.PlanAsync(_dir, "conn");
+
+        var warning = Assert.Single(plan.Warnings);
+        Assert.Equal(("Warning", code), (warning.Severity, warning.Code));
+        Assert.StartsWith("V1__x.sql: ", warning.Text);
+        Assert.Contains(says, warning.Text);
+    }
+
+    [Fact]
+    public void Every_lint_signal_has_a_row_above() =>
+        Assert.Equal(5, Enum.GetValues<MigrationLintSignal>().Length);   // a new signal needs its own row and code above
+
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 }
