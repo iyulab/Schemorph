@@ -37,8 +37,37 @@ public sealed class TestDatabase : IDisposable
         var connection = new SqlConnection(
             new SqlConnectionStringBuilder(ServerUrl) { InitialCatalog = "master", Pooling = false }.ConnectionString);
         connection.Open();
+        DropAbandoned(connection);
         return connection;
     });
+
+    /// <summary>The prefix every throwaway database carries — this suite's own, and nothing else's.</summary>
+    private const string Prefix = "SchemorphIT_";
+
+    /// <summary>
+    /// A run that is killed (a time limit, a closed terminal) never reaches Dispose, so its databases stay — and the
+    /// catalog queries every later run makes slow down as they pile up. The first test class of a run drops this
+    /// suite's databases that are more than a day old: old enough that no run still going can own them.
+    /// </summary>
+    private static void DropAbandoned(SqlConnection master)
+    {
+        var abandoned = new List<string>();
+        using (var query = new SqlCommand(
+                   "SELECT name FROM sys.databases WHERE name LIKE @prefix AND create_date < DATEADD(DAY, -1, GETDATE())", master))
+        {
+            query.Parameters.AddWithValue("@prefix", Prefix.Replace("_", "[_]") + "%");
+            using var reader = query.ExecuteReader();
+            while (reader.Read()) abandoned.Add(reader.GetString(0));
+        }
+
+        foreach (var name in abandoned)
+        {
+            using var drop = new SqlCommand(
+                $"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}];", master);
+            try { drop.ExecuteNonQuery(); }
+            catch (SqlException) { /* gone already, or another run got there first */ }
+        }
+    }
 
     /// <summary>Connection string to the throwaway database.</summary>
     public string Url { get; } = null!;
@@ -49,7 +78,7 @@ public sealed class TestDatabase : IDisposable
 
         _ = KeepAlive.Value;   // first test class starts it; the process ends it
 
-        _databaseName = $"SchemorphIT_{Guid.NewGuid():N}";
+        _databaseName = $"{Prefix}{Guid.NewGuid():N}";
         var builder = new SqlConnectionStringBuilder(ServerUrl) { InitialCatalog = "master" };
         _serverConnectionString = builder.ConnectionString;
         Execute(_serverConnectionString, $"CREATE DATABASE [{_databaseName}]");
