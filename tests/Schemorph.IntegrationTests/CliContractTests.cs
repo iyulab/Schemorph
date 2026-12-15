@@ -292,6 +292,49 @@ public sealed class CliContractTests : IDisposable
     }
 
     /// <summary>
+    /// docs/errors.md, exit `2` for `diff`: anything an apply would run is pending work — a migration waiting to run
+    /// with no schema change at all still exits 2, and once the apply has run it the same diff exits 0.
+    /// </summary>
+    [SkippableFact]
+    public void Diff_exits_2_when_only_a_migration_waits()
+    {
+        using var db = new TestDatabase();
+        var schema = Directory.CreateDirectory(Path.Combine(_dir, "schema", "tables")).Parent!.FullName;
+        var migrations = Directory.CreateDirectory(Path.Combine(_dir, "migrations")).FullName;
+        db.Execute("CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY)");
+        File.WriteAllText(Path.Combine(schema, "tables", "dbo.T.sql"), "CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY);\nGO\n");
+        File.WriteAllText(Path.Combine(migrations, "V1__seed.sql"), "INSERT INTO dbo.T (Id) VALUES (1);");
+        var dirs = $"--desired \"{schema}\" --migrations \"{migrations}\"";
+
+        var waiting = Run($"diff {dirs}", db.Url);
+        Assert.Equal(2, waiting.ExitCode);
+        var plan = JsonDocument.Parse(waiting.StdOut).RootElement;
+        Assert.Empty(plan.GetProperty("changes").EnumerateArray());
+        Assert.Equal(0, Run($"apply {dirs} --expect-plan {plan.GetProperty("planHash").GetString()}", db.Url).ExitCode);
+
+        Assert.Equal(0, Run($"diff {dirs}", db.Url).ExitCode);
+    }
+
+    /// <summary>
+    /// docs/errors.md, exit `2` for `status`: drift alone — the database differs from the desired state, with no
+    /// migration or pre-stage directory given — exits 2; a database that matches exits 0.
+    /// </summary>
+    [SkippableFact]
+    public void Status_exits_2_on_drift_alone()
+    {
+        using var db = new TestDatabase();
+        var schema = Directory.CreateDirectory(Path.Combine(_dir, "schema", "tables")).Parent!.FullName;
+        db.Execute("CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY)");
+        var file = Path.Combine(schema, "tables", "dbo.T.sql");
+        File.WriteAllText(file, "CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY, Note NVARCHAR(50) NULL);\nGO\n");
+
+        Assert.Equal(2, Run($"status --desired \"{schema}\"", db.Url).ExitCode);
+
+        File.WriteAllText(file, "CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY);\nGO\n");
+        Assert.Equal(0, Run($"status --desired \"{schema}\"", db.Url).ExitCode);
+    }
+
+    /// <summary>
     /// Manifest 1.6: `desiredStateFormatVersion` versions the `inspect`/`schemorph://schema`
     /// file-tree rendering contract (docs/desired-state-format.md), independently of
     /// `planFormatVersion` — this is what lets a consumer diffing its own copy of rendered
