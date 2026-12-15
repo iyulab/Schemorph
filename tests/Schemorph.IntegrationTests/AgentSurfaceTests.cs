@@ -50,6 +50,23 @@ public sealed class AgentSurfaceTests : IDisposable
         return JsonDocument.Parse(text).RootElement;
     }
 
+    /// <summary>
+    /// A successful call's body. It carries no <c>isError</c> at all (docs/errors.md) — not <c>false</c>: a client
+    /// that branches on the flag must never see a success shaped like a failure, and the absent flag is the shape.
+    /// </summary>
+    private static JsonElement Success(ModelContextProtocol.Protocol.CallToolResult result)
+    {
+        Assert.Null(result.IsError);
+        return Parse(result);
+    }
+
+    /// <summary>A failed call's body: marked <c>isError: true</c>, the MCP signal a client branches on.</summary>
+    private static JsonElement Failure(ModelContextProtocol.Protocol.CallToolResult result)
+    {
+        Assert.True(result.IsError);
+        return Parse(result);
+    }
+
     [SkippableFact]
     public async Task Agent_completes_a_schema_change_end_to_end_over_mcp()
     {
@@ -69,6 +86,12 @@ public sealed class AgentSurfaceTests : IDisposable
             new[] { "schemorph_apply", "schemorph_diff", "schemorph_inspect", "schemorph_status" },
             tools.Select(t => t.Name).OrderBy(n => n).ToArray());
 
+        // 0. inspect — the live database as files; a success, so no isError.
+        var inspected = Success(await client.CallToolAsync("schemorph_inspect",
+            new Dictionary<string, object?> { ["outDir"] = Path.Combine(_dir, "inspected") }));
+        Assert.Contains(inspected.GetProperty("files").EnumerateArray(),
+            f => f.GetString()!.EndsWith("dbo.Customers.sql", StringComparison.Ordinal));
+
         // 1. The agent edits the SQL (a column and a view change).
         Write("schema/tables/dbo.Customers.sql",
             "CREATE TABLE dbo.Customers (Id INT NOT NULL PRIMARY KEY, Name NVARCHAR(100) NOT NULL, Email NVARCHAR(200) NULL);\nGO\n");
@@ -76,7 +99,7 @@ public sealed class AgentSurfaceTests : IDisposable
             "CREATE VIEW dbo.CustomerNames AS SELECT Id, Name, Email FROM dbo.Customers\nGO\n");
 
         // 2. diff — the reviewable plan, as the versioned machine contract.
-        var plan = Parse(await client.CallToolAsync("schemorph_diff",
+        var plan = Success(await client.CallToolAsync("schemorph_diff",
             new Dictionary<string, object?> { ["schemaDir"] = SchemaDir }));
         Assert.True(plan.GetProperty("hasChanges").GetBoolean());
         var planHash = plan.GetProperty("planHash").GetString()!;
@@ -96,7 +119,7 @@ public sealed class AgentSurfaceTests : IDisposable
             Assert.False(string.IsNullOrWhiteSpace(c.GetProperty("explanation").GetString())));
 
         // 3. A stale fingerprint is refused, and nothing has executed.
-        var refused = Parse(await client.CallToolAsync("schemorph_apply",
+        var refused = Failure(await client.CallToolAsync("schemorph_apply",
             new Dictionary<string, object?> { ["schemaDir"] = SchemaDir, ["expectedPlanHash"] = new string('0', 64) }));
         Assert.Equal("plan_mismatch", refused.GetProperty("error").GetProperty("code").GetString());
         Assert.Equal("invalid_state", refused.GetProperty("error").GetProperty("kind").GetString());
@@ -104,7 +127,7 @@ public sealed class AgentSurfaceTests : IDisposable
             "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME='Customers' AND COLUMN_NAME='Email'"));
 
         // 4. The reviewed fingerprint applies.
-        var applied = Parse(await client.CallToolAsync("schemorph_apply",
+        var applied = Success(await client.CallToolAsync("schemorph_apply",
             new Dictionary<string, object?> { ["schemaDir"] = SchemaDir, ["expectedPlanHash"] = planHash }));
         Assert.Contains("dbo.Customers", applied.GetProperty("applied").EnumerateArray()
             .Select(c => c.GetProperty("objectName").GetString()));
@@ -114,7 +137,7 @@ public sealed class AgentSurfaceTests : IDisposable
             "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME='Customers' AND COLUMN_NAME='Email'"));
 
         // 5. Convergence: status reports nothing left to do.
-        var status = Parse(await client.CallToolAsync("schemorph_status",
+        var status = Success(await client.CallToolAsync("schemorph_status",
             new Dictionary<string, object?> { ["schemaDir"] = SchemaDir }));
         Assert.False(status.GetProperty("hasPendingWork").GetBoolean());
         Assert.False(status.GetProperty("plan").GetProperty("hasChanges").GetBoolean());
