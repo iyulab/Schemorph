@@ -66,39 +66,50 @@ public sealed record SchemorphError(string Kind, string Code, string Message, st
         return Create(code, message, engine.Hint) with { Engine = engine.Info };
     }
 
-    /// <summary>Single source of truth for the code → kind mapping.</summary>
-    public static string KindOf(string code) => code switch
+    /// <summary>
+    /// Every code a surface emits, with its kind — the single source of truth for the
+    /// code → kind mapping, and the list docs/errors.md ("Codes") states row for row.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> Codes { get; } = new Dictionary<string, string>
     {
-        // temp_workspace_unavailable: the fix is environmental (the temp variable), like the
-        // rest of this band — retrying unchanged fails identically.
-        "invalid_arguments" or "schema_dir_not_found" or "migrations_dir_not_found" or "pre_dir_not_found"
-            or "temp_workspace_unavailable"
-            => "usage",
-        "not_implemented"
-            => "unsupported",
-        // The desired state (or its relationship to recorded history) is wrong;
-        // the fix is editing files, not retrying.
-        // plan_mismatch: reality moved since the diff was reviewed — re-run diff,
-        // review again, pass the new hash.
-        "invalid_desired_state" or "migration_failed" or "redefine_failed" or "plan_mismatch"
-            => "invalid_state",
-        // The operation itself failed against the database; retrying may help.
-        // The two *_execution_failed codes are the redefine/migration stages
-        // failing against the database — a different thing from the same-named
-        // invalid_state codes above, which are desired-state problems found
-        // before those stages run anything.
-        // review_script_unavailable: the comparison succeeded but the engine could
-        // not generate the script the review document is made of, so no document
-        // is produced rather than a partial one.
-        // commit_failed: every stage ran and only the session's own commit did not
-        // confirm — the database engine's answer, like the other stage failures.
-        "compare_failed" or "apply_failed" or "inspect_failed"
-            or "redefine_execution_failed" or "migration_execution_failed" or "pre_stage_execution_failed"
-            or "online_execution_failed"
-            or "commit_failed" or "review_script_unavailable"
-            => "execution",
-        _ => "internal",
+        // The invocation is wrong. temp_workspace_unavailable belongs here because the fix is
+        // environmental (the temp variable) — retrying unchanged fails identically.
+        ["invalid_arguments"] = "usage",
+        ["schema_dir_not_found"] = "usage",
+        ["migrations_dir_not_found"] = "usage",
+        ["pre_dir_not_found"] = "usage",
+        ["temp_workspace_unavailable"] = "usage",
+
+        ["not_implemented"] = "unsupported",
+
+        // The desired state (or its relationship to recorded history) is wrong; the fix is
+        // editing files, not retrying. plan_mismatch: reality moved since the diff was
+        // reviewed — re-run diff, review again, pass the new hash.
+        ["invalid_desired_state"] = "invalid_state",
+        ["migration_failed"] = "invalid_state",
+        ["redefine_failed"] = "invalid_state",
+        ["plan_mismatch"] = "invalid_state",
+
+        // The operation itself failed against the database; retrying may help. The
+        // *_execution_failed codes are stages failing against the database — a different
+        // thing from the same-named invalid_state codes above, which are desired-state
+        // problems found before those stages run anything. review_script_unavailable: the
+        // comparison succeeded but the engine could not generate the script the review
+        // document is made of, so no document is produced rather than a partial one.
+        // commit_failed: every stage ran and only the session's own commit did not confirm.
+        ["compare_failed"] = "execution",
+        ["apply_failed"] = "execution",
+        ["inspect_failed"] = "execution",
+        ["redefine_execution_failed"] = "execution",
+        ["migration_execution_failed"] = "execution",
+        ["pre_stage_execution_failed"] = "execution",
+        ["online_execution_failed"] = "execution",
+        ["commit_failed"] = "execution",
+        ["review_script_unavailable"] = "execution",
     };
+
+    /// <summary>The kind of <paramref name="code"/>; <c>internal</c> for a code not in <see cref="Codes"/>.</summary>
+    public static string KindOf(string code) => Codes.TryGetValue(code, out var kind) ? kind : "internal";
 }
 
 /// <summary>

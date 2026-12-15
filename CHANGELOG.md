@@ -5,6 +5,14 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Added
+
+- **`SchemorphError.Codes` lists every error code with its kind.** A library caller can enumerate the codes a surface emits
+  (the same table as the "Codes" section of the error reference) instead of copying them; `KindOf` reads it, and a code not
+  in it is still `internal`.
+
 ## 0.27.2 — 2026-12-12
 
 ### Fixed
