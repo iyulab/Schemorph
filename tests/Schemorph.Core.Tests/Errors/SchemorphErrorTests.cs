@@ -18,6 +18,16 @@ public sealed class SchemorphErrorTests
     }
 
     [Fact]
+    public void The_catalog_cannot_be_changed_from_outside()
+    {
+        var asMutable = SchemorphError.Codes as IDictionary<string, string>;
+
+        if (asMutable is not null)
+            Assert.Throws<NotSupportedException>(() => asMutable["something_new"] = "usage");
+        Assert.Equal("internal", SchemorphError.KindOf("something_new"));
+    }
+
+    [Fact]
     public void Every_kind_a_code_has_is_a_documented_kind()
     {
         var kinds = DocumentedKinds();

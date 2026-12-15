@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using Schemorph.Core.Providers;
 
 namespace Schemorph.Core.Errors;
@@ -106,7 +107,7 @@ public sealed record SchemorphError(string Kind, string Code, string Message, st
         ["online_execution_failed"] = "execution",
         ["commit_failed"] = "execution",
         ["review_script_unavailable"] = "execution",
-    };
+    }.ToFrozenDictionary();
 
     /// <summary>The kind of <paramref name="code"/>; <c>internal</c> for a code not in <see cref="Codes"/>.</summary>
     public static string KindOf(string code) => Codes.TryGetValue(code, out var kind) ? kind : "internal";
