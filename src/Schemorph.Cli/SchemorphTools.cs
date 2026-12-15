@@ -286,22 +286,7 @@ internal sealed class SchemorphTools
                 {
                     // `committed` is what the database is known to hold — zero once
                     // the session rolled back — never merely what ran.
-                    var hint = outcome.Stage == ApplyOperation.FailureStage.Online
-                        ? $"The transactional stages committed and stay committed; {outcome.Online?.Completed.Count ?? 0} of " +
-                          $"{outcome.Online?.Total ?? 0} online statement(s) completed. Fix the cause and call apply again with the " +
-                          "same arguments - it is convergent and finishes the rest; see docs/failure-semantics.md."
-                        : outcome.Durability switch
-                    {
-                        ApplyOperation.Durability.RolledBack =>
-                            "The session was rolled back — nothing was committed. Re-running is the " +
-                            "resume path (apply is convergent); see docs/failure-semantics.md.",
-                        ApplyOperation.Durability.Unknown =>
-                            (stageLabel == "commit" ? "The session's own commit" : "The rollback after the failure") +
-                            " did not confirm, so it is not known whether the database kept the work. " +
-                            "Call schemorph_status (or schemorph_diff) to find out, then apply again if " +
-                            "needed — apply is convergent either way; see docs/failure-semantics.md.",
-                        _ => "Re-running is the resume path (apply is convergent); see docs/failure-semantics.md.",
-                    };
+                    var hint = ApplyFailureHint.ForMcp(outcome);
                     return Error(code, text, hint, stageLabel, outcome.Committed, outcome.Engine);
                 }
 
