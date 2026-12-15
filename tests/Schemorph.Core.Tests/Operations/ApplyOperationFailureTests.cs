@@ -286,6 +286,8 @@ public sealed class ApplyOperationFailureTests
         Assert.Equal(ApplyOperation.Durability.Unknown, outcome.Durability);
         Assert.Contains("rollback also failed", outcome.Errors[0].Text);
         Assert.Equal(new CommittedWork(1, 0, 0), outcome.Attempted);
+        // Unknown is not "rolled back": the envelope's committed stays the attempted counts, worded as such.
+        Assert.Equal(outcome.Attempted, outcome.Committed);
     }
 
     [Fact]
@@ -307,6 +309,7 @@ public sealed class ApplyOperationFailureTests
 
         Assert.Equal(ApplyOperation.Durability.Unknown, outcome.Durability);
         Assert.Equal(new CommittedWork(1, 0, 0), outcome.Attempted);
+        Assert.Equal(outcome.Attempted, outcome.Committed);
     }
 
     [Fact]
