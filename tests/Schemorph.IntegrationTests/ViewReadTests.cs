@@ -43,7 +43,11 @@ public sealed class ViewReadTests : IDisposable
 
         """);
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose()
+    {
+        _db.Dispose();
+        Directory.Delete(_dir, recursive: true);
+    }
 
     private async Task<ApplyOperation.Outcome> ApplyAsync() =>
         await ApplyOperation.RunAsync(_provider, _ledger, new ApplyOperation.Request(SchemaDir, _db.Url));

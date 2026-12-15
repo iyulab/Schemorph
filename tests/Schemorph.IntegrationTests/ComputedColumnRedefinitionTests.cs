@@ -42,7 +42,11 @@ public sealed class ComputedColumnRedefinitionTests : IDisposable
             """);
     }
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose()
+    {
+        _db.Dispose();
+        Directory.Delete(_dir, recursive: true);
+    }
 
     [SkippableFact]
     public async Task Redefining_a_computed_column_is_not_gated()
