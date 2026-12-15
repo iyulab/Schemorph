@@ -281,21 +281,9 @@ internal sealed class SchemorphTools
                 var text = string.Join("; ", outcome.Errors.Select(m => $"{m.Code}: {m.Text}"));
                 // Stages that ran after the publish committed carry what they left
                 // behind — same envelope the CLI emits, so an agent reads one shape.
-                if (outcome.Stage is ApplyOperation.FailureStage.PreStage or ApplyOperation.FailureStage.Redefine
-                    or ApplyOperation.FailureStage.Migration or ApplyOperation.FailureStage.Commit
-                    or ApplyOperation.FailureStage.Online)
+                var (code, stageLabel) = ApplyOperation.ErrorFor(outcome.Stage);
+                if (stageLabel is not null)
                 {
-                    var (stageCode, stageLabel) = outcome.Stage switch
-                    {
-                        ApplyOperation.FailureStage.PreStage => ("pre_stage_execution_failed", "pre"),
-                        ApplyOperation.FailureStage.Redefine => ("redefine_execution_failed", "redefine"),
-                        ApplyOperation.FailureStage.Migration => ("migration_execution_failed", "migration"),
-                        // The transactional stages committed; a statement after the commit failed.
-                        ApplyOperation.FailureStage.Online => ("online_execution_failed", "online"),
-                        // Everything ran; only the session's own commit failed to
-                        // confirm — can only happen under Transactional atomicity.
-                        _ => ("commit_failed", "commit"),
-                    };
                     // `committed` is what the database is known to hold — zero once
                     // the session rolled back — never merely what ran.
                     var hint = outcome.Stage == ApplyOperation.FailureStage.Online
@@ -314,15 +302,9 @@ internal sealed class SchemorphTools
                             "needed — apply is convergent either way; see docs/failure-semantics.md.",
                         _ => "Re-running is the resume path (apply is convergent); see docs/failure-semantics.md.",
                     };
-                    return Error(stageCode, text, hint, stageLabel, outcome.Committed, outcome.Engine);
+                    return Error(code, text, hint, stageLabel, outcome.Committed, outcome.Engine);
                 }
 
-                var code = outcome.Stage switch
-                {
-                    ApplyOperation.FailureStage.DesiredState => "invalid_desired_state",
-                    ApplyOperation.FailureStage.PlanMismatch => "plan_mismatch",
-                    _ => "apply_failed",
-                };
                 return Error(code, text,
                     code switch
                     {

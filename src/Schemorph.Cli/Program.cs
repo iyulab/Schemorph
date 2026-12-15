@@ -273,9 +273,7 @@ async Task<int> RunApply(string[] args, string format)
                 ApplyOperation.FailureStage.PlanMismatch =>
                     Fail(format, "plan_mismatch", outcome.Errors[0].Text,
                         "Re-run diff (with the same --migrations and --pre, if this apply runs them), review the new plan, and pass its hash with --expect-plan."),
-                ApplyOperation.FailureStage.PreStage or ApplyOperation.FailureStage.Redefine
-                    or ApplyOperation.FailureStage.Migration or ApplyOperation.FailureStage.Commit
-                    or ApplyOperation.FailureStage.Online =>
+                _ when ApplyOperation.ErrorFor(outcome.Stage).StageLabel is not null =>
                     FailApplyStage(format, outcome),
                 _ => Emit(format, SchemorphError.Create("apply_failed",
                     Redaction.Redact(Detail(format, outcome.Errors, "Apply reported errors.")), SeeMessages(format)) with
@@ -744,19 +742,7 @@ static int FailUnclassified(string format, string code, Exception ex)
 static int FailApplyStage(string format, ApplyOperation.Outcome outcome)
 {
     var message = Detail(format, outcome.Errors, outcome.Errors[0].Text);
-    var (code, stageLabel) = outcome.Stage switch
-    {
-        ApplyOperation.FailureStage.PreStage => ("pre_stage_execution_failed", "pre"),
-        ApplyOperation.FailureStage.Redefine => ("redefine_execution_failed", "redefine"),
-        ApplyOperation.FailureStage.Migration => ("migration_execution_failed", "migration"),
-        // The transactional stages committed; a statement after the commit failed
-        // (docs/failure-semantics.md, the online stage).
-        ApplyOperation.FailureStage.Online => ("online_execution_failed", "online"),
-        // Everything ran; only the session's own commit failed to confirm
-        // (docs/failure-semantics.md#commit-acknowledgement-failures) — this
-        // can only happen under Transactional atomicity.
-        _ => ("commit_failed", "commit"),
-    };
+    var (code, stageLabel) = ApplyOperation.ErrorFor(outcome.Stage);
     // Re-running is the resume path (ADR-0004): apply converges, so the fix is to
     // correct the source and run it again — never to finish the job by hand.
     // What the hint may call "committed" depends on the outcome's durability:

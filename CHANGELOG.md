@@ -12,6 +12,8 @@ change **additively**: consumers must ignore properties they do not know.
 - **`SchemorphError.Codes` lists every error code with its kind.** A library caller can enumerate the codes a surface emits
   (the same table as the "Codes" section of the error reference) instead of copying them; `KindOf` reads it, and a code not
   in it is still `internal`.
+- **`ApplyOperation.ErrorFor(FailureStage)` gives the error code and `stage` label a failed apply is reported under.** The CLI
+  and the MCP tools read it, so a library caller that runs `ApplyOperation` itself can report a failure in the same shape.
 
 ## 0.27.2 — 2026-12-12
 

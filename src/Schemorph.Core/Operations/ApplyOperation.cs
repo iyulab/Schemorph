@@ -46,6 +46,26 @@ public static class ApplyOperation
     public enum FailureStage { None, DesiredState, PlanMismatch, PreStage, Publish, Redefine, Migration, Commit, Online }
 
     /// <summary>
+    /// The error code a failed apply is reported under, and the <c>stage</c> label its envelope carries — one
+    /// mapping for every surface (docs/errors.md). The label is null where the envelope carries none: the stages
+    /// that fail before anything ran, and the publish, which is one transaction. A stage that ran after another
+    /// had run reports itself rather than the verb, so the envelope never says "nothing happened" when something did.
+    /// </summary>
+    public static (string Code, string? StageLabel) ErrorFor(FailureStage stage) => stage switch
+    {
+        FailureStage.DesiredState => ("invalid_desired_state", null),
+        FailureStage.PlanMismatch => ("plan_mismatch", null),
+        FailureStage.PreStage => ("pre_stage_execution_failed", "pre"),
+        FailureStage.Redefine => ("redefine_execution_failed", "redefine"),
+        FailureStage.Migration => ("migration_execution_failed", "migration"),
+        // The transactional stages committed; a statement after the commit failed (docs/failure-semantics.md).
+        FailureStage.Online => ("online_execution_failed", "online"),
+        // Everything ran; only the session's own commit failed to confirm — Transactional atomicity only.
+        FailureStage.Commit => ("commit_failed", "commit"),
+        _ => ("apply_failed", null),
+    };
+
+    /// <summary>
     /// What the online stage (ADR-0009) did. It runs after the transactional stages have committed, each
     /// statement on its own, so unlike every other stage its progress is durable one statement at a time:
     /// <paramref name="Completed"/> are committed whatever became of the rest.
