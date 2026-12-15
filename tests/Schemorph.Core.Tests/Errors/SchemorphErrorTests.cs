@@ -4,30 +4,26 @@ namespace Schemorph.Core.Tests.Errors;
 
 public sealed class SchemorphErrorTests
 {
-    // The kind is the STABLE contract (agents branch on it); codes are specific.
-    // Every code the CLI can emit must map to a documented kind — never "internal".
-    [Theory]
-    [InlineData("invalid_arguments", "usage")]
-    [InlineData("schema_dir_not_found", "usage")]
-    [InlineData("migrations_dir_not_found", "usage")]
-    [InlineData("pre_dir_not_found", "usage")]
-    [InlineData("not_implemented", "unsupported")]
-    [InlineData("invalid_desired_state", "invalid_state")]
-    [InlineData("migration_failed", "invalid_state")]
-    [InlineData("redefine_failed", "invalid_state")]
-    [InlineData("compare_failed", "execution")]
-    [InlineData("apply_failed", "execution")]
-    [InlineData("inspect_failed", "execution")]
-    [InlineData("redefine_execution_failed", "execution")]
-    [InlineData("migration_execution_failed", "execution")]
-    [InlineData("pre_stage_execution_failed", "execution")]
-    [InlineData("commit_failed", "execution")]
-    [InlineData("plan_mismatch", "invalid_state")]
-    [InlineData("review_script_unavailable", "execution")]
-    [InlineData("temp_workspace_unavailable", "usage")]
-    public void Known_codes_map_to_documented_kinds(string code, string expectedKind)
+    // The kind is the STABLE contract (agents branch on it); codes are specific. The
+    // documented table is the contract, so it is read rather than copied here: a list
+    // kept by hand beside the catalog once left a documented code out without anyone noticing.
+    [Fact]
+    public void The_documented_codes_are_the_catalog_with_the_same_kinds()
     {
-        Assert.Equal(expectedKind, SchemorphError.KindOf(code));
+        var documented = DocumentedCodes();
+
+        Assert.Equal(
+            SchemorphError.Codes.OrderBy(c => c.Key, StringComparer.Ordinal),
+            documented.OrderBy(c => c.Key, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Every_kind_a_code_has_is_a_documented_kind()
+    {
+        var kinds = DocumentedKinds();
+
+        Assert.All(SchemorphError.Codes.Values.Distinct(), kind => Assert.Contains(kind, kinds));
+        Assert.Contains("internal", kinds);   // the fallback for a code not in the catalog
     }
 
     [Fact]
@@ -51,4 +47,31 @@ public sealed class SchemorphErrorTests
         Assert.Equal(1, (int)ExitCode.Error);
         Assert.Equal(2, (int)ExitCode.ChangesPending);
     }
+
+    static string ErrorsDoc()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Schemorph.slnx"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        return File.ReadAllText(Path.Combine(dir!.FullName, "docs", "errors.md"));
+    }
+
+    // The rows of the table under a "## <heading>" whose first cell is a code span.
+    static IEnumerable<string[]> TableRows(string heading)
+    {
+        var lines = ErrorsDoc().ReplaceLineEndings("\n").Split('\n');
+        var at = Array.IndexOf(lines, $"## {heading}");
+        Assert.True(at >= 0, $"docs/errors.md has no \"## {heading}\" section");
+        foreach (var line in lines.Skip(at + 1).TakeWhile(l => !l.StartsWith("## ", StringComparison.Ordinal)))
+        {
+            if (!line.StartsWith("| `", StringComparison.Ordinal)) continue;
+            yield return line.Split('|').Select(c => c.Trim().Trim('`')).Where(c => c.Length > 0).ToArray();
+        }
+    }
+
+    static Dictionary<string, string> DocumentedCodes()
+        => TableRows("Codes").ToDictionary(r => r[0], r => r[1]);
+
+    static HashSet<string> DocumentedKinds()
+        => TableRows("Kinds").Select(r => r[0]).ToHashSet();
 }
