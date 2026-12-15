@@ -391,6 +391,28 @@ public sealed class CliContractTests : IDisposable
         Assert.StartsWith("error[invalid_arguments]:", result.StdErr.TrimStart());
     }
 
+    /// <summary>
+    /// docs/errors.md: in text mode the envelope renders as `error[&lt;code&gt;]: &lt;message&gt; (&lt;hint&gt;)`, or without the
+    /// parenthesis when there is no hint. The same invocation is run in both formats and the text line is built from the
+    /// JSON fields — one failure with a hint, one without (a connection string with no database fails before connecting).
+    /// </summary>
+    [Theory]
+    [InlineData("diff", null, true)]
+    [InlineData("inspect --out ./unused", "Server=localhost,1;User ID=sa;Password=x;Encrypt=False", false)]
+    public void Text_errors_are_the_envelope_fields_with_the_hint_in_parentheses(string arguments, string? url, bool hasHint)
+    {
+        var json = Run($"{arguments} --format json", url);
+        var text = Run($"{arguments} --format text", url);
+
+        var error = JsonDocument.Parse(json.StdErr).RootElement.GetProperty("error");
+        var code = error.GetProperty("code").GetString();
+        var message = error.GetProperty("message").GetString();
+        Assert.Equal(hasHint, error.TryGetProperty("hint", out var hint));
+        var expected = hasHint ? $"error[{code}]: {message} ({hint.GetString()})" : $"error[{code}]: {message}";
+        Assert.Equal(1, text.ExitCode);
+        Assert.Equal(expected, text.StdErr.Trim());
+    }
+
     [Fact]
     public void Version_and_unknown_verb_exit_semantically()
     {
