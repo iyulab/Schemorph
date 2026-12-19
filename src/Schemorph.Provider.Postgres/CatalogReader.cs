@@ -84,18 +84,21 @@ internal static class CatalogReader
     }
 
     // The partitioned tables and the partitions of the schema. A foreign table can be a partition too, and a partition
-    // can live in another schema than its parent; neither can be written as a file of this schema.
+    // can live in another schema than its parent; neither can be written as a file of this schema. A table that inherits
+    // without being a partition is here to be refused: read as a table of its own, it would lose its parent.
     private const string PartitioningSql = """
         SELECT c.relname,
                CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END,
                parent.relname,
                pg_get_expr(c.relpartbound, c.oid),
-               c.relkind = 'f' OR parent.relnamespace <> c.relnamespace
+               c.relkind = 'f' OR parent.relnamespace <> c.relnamespace,
+               NOT c.relispartition AND EXISTS (SELECT 1 FROM pg_inherits child WHERE child.inhrelid = c.oid)
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         LEFT JOIN pg_inherits i ON i.inhrelid = c.oid AND c.relispartition
         LEFT JOIN pg_class parent ON parent.oid = i.inhparent
-        WHERE n.nspname = @schema AND (c.relkind = 'p' OR c.relispartition AND c.relkind IN ('r', 'f'))
+        WHERE n.nspname = @schema AND (c.relkind = 'p' OR c.relispartition AND c.relkind IN ('r', 'f')
+               OR c.relkind = 'r' AND EXISTS (SELECT 1 FROM pg_inherits child WHERE child.inhrelid = c.oid))
         ORDER BY c.relname
         """;
 
@@ -104,13 +107,17 @@ internal static class CatalogReader
     {
         var result = new Dictionary<string, (string?, PostgresPartition?)>(StringComparer.Ordinal);
         var outside = new List<string>();
+        var inheriting = new List<string>();
         await foreach (var row in QueryAsync(connection, PartitioningSql, schema, cancellationToken))
         {
             var name = row.GetString(0);
+            if (row.GetBoolean(5)) inheriting.Add(DesiredStateRenderer.Quote(name));
             if (!row.IsDBNull(4) && row.GetBoolean(4)) outside.Add(DesiredStateRenderer.Quote(name));
             result[name] = (row.IsDBNull(1) ? null : row.GetString(1),
                 row.IsDBNull(2) ? null : new PostgresPartition(row.GetString(2), row.GetString(3)));
         }
+        if (inheriting.Count > 0)
+            throw PostgresProvider.Unsupported($"table inheritance ({string.Join(", ", inheriting)} in schema {schema})");
         return outside.Count == 0
             ? result
             : throw PostgresProvider.Unsupported(

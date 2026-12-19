@@ -17,8 +17,9 @@ change **additively**: consumers must ignore properties they do not know.
 
 ### Fixed
 
-- **PostgreSQL: a table that `INHERITS` from a table in another schema is refused before anything runs** (`not_implemented`). The
-  comparison made it in its scratch schema as a child of the real table, and the plan then created an ordinary table.
+- **PostgreSQL: table inheritance is refused instead of lost** (`not_implemented`). A table declared with `INHERITS` was
+  created as an ordinary table with its parent's columns and reported in sync, and one in the database was inspected
+  that way. Files and databases that use inheritance are refused now, by name, before anything runs.
 - **`apply` says why it stopped when the login may not create the history table either.** A login that cannot read the
   target completely was answered `CREATE TABLE permission denied` — the failure row it could not write — instead of the
   comparison's own reason (`SCHEMORPH008`).

@@ -114,6 +114,12 @@ internal sealed class PostgresDesiredState : IDesiredState
                     $"ATTACH PARTITION and DETACH PARTITION ({relative}) — declare the partition with CREATE TABLE ... PARTITION OF");
             }
 
+            // Built in the shadow, the child would be read back as a table with the parent's columns and no parent.
+            if (parsed.Value.Stmts.Any(s => Inherits(s.Stmt)))
+            {
+                throw Unsupported($"table inheritance ({relative})");
+            }
+
             if (parsed.Value.Stmts.All(s => IsModelStatement(s.Stmt)))
             {
                 modelTexts.Add(text);
@@ -134,6 +140,11 @@ internal sealed class PostgresDesiredState : IDesiredState
     private static bool AttachesOrDetaches(Node statement)
         => statement.AlterTableStmt is { } alter && alter.Cmds.Any(c => c.AlterTableCmd?.Subtype
             is AlterTableType.AtAttachPartition or AlterTableType.AtDetachPartition or AlterTableType.AtDetachPartitionFinalize);
+
+    private static bool Inherits(Node statement)
+        => statement.CreateStmt is { Partbound: null, InhRelations.Count: > 0 }
+            || statement.AlterTableStmt is { } alter && alter.Cmds.Any(c => c.AlterTableCmd?.Subtype
+                is AlterTableType.AtAddInherit or AlterTableType.AtDropInherit);
 
     private static bool IsModelStatement(Node statement) => statement switch
     {

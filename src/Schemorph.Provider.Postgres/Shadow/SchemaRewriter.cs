@@ -314,24 +314,21 @@ internal static class SchemaRewriter
     }
 
     /// <summary>
-    /// A table whose parent is in another schema would be created in the shadow as a child of the real parent: while the
-    /// comparison runs, a partitioned parent routes rows into the shadow's partition, and they go when the shadow is
-    /// dropped. Refused before anything is executed.
+    /// A partition whose parent is in another schema would be created in the shadow as a child of the real parent: while the
+    /// comparison runs the parent routes rows into it, and they go when the shadow is dropped. Refused before anything is executed.
     /// </summary>
     private static void RefuseParentsElsewhere(ParseResult parsed, string sourceSchema)
     {
         foreach (var statement in parsed.Stmts)
         {
-            if (statement.Stmt?.CreateStmt is not { } create) continue;
+            if (statement.Stmt?.CreateStmt is not { Partbound: not null } create) continue;
             var elsewhere = create.InhRelations.Select(parent => parent.RangeVar)
                 .FirstOrDefault(parent => parent.Schemaname.Length > 0 && parent.Schemaname != sourceSchema);
             if (elsewhere is null) continue;
 
             var child = DesiredStateRenderer.Quote(create.Relation.Relname);
             var parentName = $"{DesiredStateRenderer.Quote(elsewhere.Schemaname)}.{DesiredStateRenderer.Quote(elsewhere.Relname)}";
-            throw PostgresProvider.Unsupported(create.Partbound is null
-                ? $"a table that inherits from a table in another schema ({child} from {parentName})"
-                : $"a partition whose parent is in another schema ({child} of {parentName})");
+            throw PostgresProvider.Unsupported($"a partition whose parent is in another schema ({child} of {parentName})");
         }
     }
 

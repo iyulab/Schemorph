@@ -233,19 +233,35 @@ public sealed class PartitionedTableTests : IAsyncLifetime
         Assert.Contains("\"away\"", refusal.Message);
     }
 
-    /// <summary>The comparison builds the files in a scratch schema; a child of a real table made there would receive its rows.</summary>
-    [SkippableTheory]
-    [InlineData("CREATE TABLE \"Stray\" PARTITION OF \"{0}\".\"Away\" FOR VALUES IN (1);")]
-    [InlineData("CREATE TABLE \"Stray\" (\"More\" integer) INHERITS (\"{0}\".\"Plain\");")]
-    public async Task A_file_whose_parent_is_in_another_schema_is_refused_before_the_parent_is_touched(string ddl)
+    /// <summary>The comparison builds the files in a scratch schema; a partition of a real table made there would receive its rows.</summary>
+    [SkippableFact]
+    public async Task A_file_whose_parent_is_in_another_schema_is_refused()
     {
         await using var other = await PostgresTestSchema.CreateAsync(
-            "CREATE TABLE \"Away\" (\"Id\" integer) PARTITION BY LIST (\"Id\"); CREATE TABLE \"Plain\" (\"Id\" integer);");
-        await File.WriteAllTextAsync(FileOf("Stray"), string.Format(ddl, other.Name));
+            "CREATE TABLE \"Away\" (\"Id\" integer) PARTITION BY LIST (\"Id\");");
+        await File.WriteAllTextAsync(FileOf("Stray"),
+            $"CREATE TABLE \"Stray\" PARTITION OF \"{other.Name}\".\"Away\" FOR VALUES IN (1);");
 
         var message = await RefusedAsync();
 
         Assert.Contains("\"Stray\"", message);
         Assert.Contains($"\"{other.Name}\".", message);
+    }
+
+    /// <summary>Inheritance that is not partitioning would be lost without a word: the child reads as a table of its own.</summary>
+    [SkippableTheory]
+    [InlineData("CREATE TABLE \"Heir\" (\"More\" integer) INHERITS (\"Keep\");")]
+    [InlineData("CREATE TABLE \"Heir\" (\"Id\" integer NOT NULL); ALTER TABLE \"Heir\" INHERIT \"Keep\";")]
+    public async Task A_table_that_inherits_is_refused_in_a_file_and_in_the_database(string ddl)
+    {
+        await File.WriteAllTextAsync(FileOf("Heir"), ddl);
+        Assert.Contains("Heir.sql", await RefusedAsync());
+
+        File.Delete(FileOf("Heir"));
+        await ExecuteAsync(ddl);
+        Assert.Contains("\"Heir\"", await RefusedAsync());
+        var inspect = await Assert.ThrowsAsync<UnsupportedByProviderException>(
+            () => InspectOperation.RunAsync(_provider, _url, Path.Combine(_dir, "again")));
+        Assert.Contains("\"Heir\"", inspect.Message);
     }
 }

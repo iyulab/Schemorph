@@ -242,9 +242,11 @@ migration can), and bring the files in line.
 - Declare a partition with `CREATE TABLE … PARTITION OF`. `ALTER TABLE … ATTACH` / `DETACH
   PARTITION` in a desired-state file is refused: it is a step, not a state. A partition that
   was attached in the database reads the same as one created in place.
-- Refused wherever they are met: a partition that is a foreign table, a partition (or a table
-  that `INHERITS`) whose parent is in another schema, and (before PostgreSQL 17) a partition with an identity column
+- Refused wherever they are met: a partition that is a foreign table, a partition whose
+  parent is in another schema, and (before PostgreSQL 17) a partition with an identity column
   of its own.
+- Table inheritance that is not partitioning (`INHERITS`) is refused as well, in a file and in
+  the target schema: `not_implemented`, naming the file or the tables.
 
 ## A PostgreSQL function/procedure/trigger that changes shape fails loudly, not gracefully
 
