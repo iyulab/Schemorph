@@ -32,8 +32,8 @@ internal static class PostgresSqlStateHints
                     "fix the referencing data first (or add the constraint NOT VALID and validate it later).",
         ["23505"] = "A unique constraint or index was added against a column that already has " +
                     "duplicate values — de-duplicate the data first.",
-        ["23514"] = "A CHECK constraint was added against rows that violate it — bring the data " +
-                    "into compliance first (or add the constraint NOT VALID and validate it later).",
+        ["23514"] = "Rows already there violate a CHECK constraint or a partition bound this adds — bring the data " +
+                    "into compliance first (a CHECK can also be added NOT VALID and validated later).",
         ["23P01"] = "An exclusion constraint rejected an existing or incoming row — resolve the " +
                     "conflicting rows first.",
         ["25006"] = "The connection is to a read-only session (e.g. a hot standby replica) — point " +
