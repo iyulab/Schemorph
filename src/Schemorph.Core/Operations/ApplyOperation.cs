@@ -140,6 +140,10 @@ public static class ApplyOperation
     /// Fires with the plan after the gate passes, before anything executes —
     /// surfaces render their preview here.
     /// </param>
+    private sealed class HistoryUnavailableException(string obstacle) : Exception(
+        $"Nothing was applied: the login cannot write the history table — {obstacle}. Grant it, or run the apply once with a login "
+        + "that may create the table.");
+
     private static ApplySessionOptions? SessionOptionsOf(Request request)
         => request.LockTimeout is null ? null : new ApplySessionOptions(request.LockTimeout);
 
@@ -259,6 +263,10 @@ public static class ApplyOperation
             : null;
         session ??= lateSession;
 
+        // Where each stage commits as it runs, a history that cannot be written is found out before the publish:
+        // after it, the change would stand with no record of it and no second chance to make one.
+        var unrecordable = transactional ? null : await ledger.FindObstacleAsync(request.ConnectionString, cancellationToken);
+
         // The plan is announced from the SAME comparison session that applies
         // (provider hook), so what is gated and shown is exactly what runs.
         Plan? plan = null;
@@ -290,6 +298,7 @@ public static class ApplyOperation
                             throw new PlanMismatchException(expected, actual);
                         }
                     }
+                    if (unrecordable is not null) throw new HistoryUnavailableException(unrecordable);
                     onPlan?.Invoke(plan);
                 },
                 session,
@@ -308,6 +317,11 @@ public static class ApplyOperation
                 PreScripts = preRun,
                 Durability = preRun is null ? Durability.Committed : Durability.RolledBack,
             };
+        }
+
+        catch (HistoryUnavailableException ex)
+        {
+            return Failure(FailureStage.Publish, new[] { new RawMessage("Error", "SCHEMORPH019", ex.Message) }) with { Plan = plan };
         }
 
         // The ledger is initialized HERE — after the gate has recomputed and

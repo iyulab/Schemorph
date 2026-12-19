@@ -34,6 +34,22 @@ public sealed class SqlServerLedgerStore : ILedgerStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public async Task<string?> FindObstacleAsync(string connectionString, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new SqlCommand($"""
+            SELECT CASE
+                WHEN OBJECT_ID('dbo.{LedgerObjects.HistoryTable}') IS NOT NULL THEN
+                    CASE WHEN HAS_PERMS_BY_NAME('dbo.{LedgerObjects.HistoryTable}', 'OBJECT', 'INSERT') = 1 THEN NULL
+                         ELSE 'it may not INSERT into dbo.{LedgerObjects.HistoryTable}' END
+                WHEN HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'CREATE TABLE') = 1 AND HAS_PERMS_BY_NAME('dbo', 'SCHEMA', 'ALTER') = 1 THEN NULL
+                ELSE 'dbo.{LedgerObjects.HistoryTable} does not exist or is not visible to it, and it may not create it (CREATE TABLE in the database and ALTER on schema dbo)'
+            END;
+            """, connection);
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
+    }
+
     public async Task AppendAsync(string connectionString, IReadOnlyList<LedgerEntry> entries, IApplySession? session = null, CancellationToken cancellationToken = default)
     {
         if (entries.Count == 0) return;

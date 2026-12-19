@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using Schemorph.Core.Ledger;
 using Schemorph.Core.Operations;
 using Schemorph.Core.Providers;
 using Schemorph.Provider.SqlServer;
@@ -186,6 +187,45 @@ public sealed class RestrictedComparisonIntegrationTests : IDisposable
             "SELECT CAST(scale AS INT) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.Sales') AND name = 'Amount'"));
         var recorded = await ledger.ReadAsync(_db.Url, "declarative");
         Assert.Equal(mayRecord ? [false] : [], recorded.Select(e => e.Succeeded));
+    }
+
+    /// <summary>A login that may change the tables and may not keep the history: nothing is published, and it is told why.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_login_that_cannot_write_the_history_publishes_nothing(bool historyExists)
+    {
+        Skip.If(_db.Scalar<int>("SELECT CAST(SERVERPROPERTY('IsIntegratedSecurityOnly') AS INT)") != 0,
+            "The server accepts Windows authentication only; restricted SQL logins cannot be created.");
+
+        var ledger = new SqlServerLedgerStore();
+        _db.Execute("CREATE TABLE dbo.Sales (Id INT NOT NULL PRIMARY KEY, Amount DECIMAL(18,2) NOT NULL)");
+        Write("tables/dbo.Sales.sql",
+            "CREATE TABLE dbo.Sales (Id INT NOT NULL PRIMARY KEY, Amount DECIMAL(19,4) NOT NULL);\nGO\n");
+        CreateLogin(Reader);
+        _db.Execute($"ALTER ROLE db_datareader ADD MEMBER [{Reader}]");
+        _db.Execute($"GRANT VIEW DEFINITION TO [{Reader}]");
+        _db.Execute($"GRANT ALTER, UPDATE ON OBJECT::dbo.Sales TO [{Reader}]");
+        if (historyExists) await ledger.EnsureInitializedAsync(_db.Url);
+
+        var outcome = await ApplyOperation.RunAsync(
+            new SqlServerProvider(), ledger, new ApplyOperation.Request(_dir, UrlFor(Reader)));
+
+        Assert.Equal((false, ApplyOperation.FailureStage.Publish), (outcome.Success, outcome.Stage));
+        var error = Assert.Single(outcome.Errors);
+        Assert.Equal("SCHEMORPH019", error.Code);
+        Assert.Contains(historyExists ? "INSERT" : "CREATE TABLE", error.Text);
+        Assert.Single(outcome.Plan!.Actions);
+        Assert.Equal(2, _db.Scalar<int>(
+            "SELECT CAST(scale AS INT) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.Sales') AND name = 'Amount'"));
+
+        // With the one permission it lacked, the same login applies and records it.
+        if (!historyExists) await ledger.EnsureInitializedAsync(_db.Url);
+        _db.Execute($"GRANT INSERT ON OBJECT::dbo.{LedgerObjects.HistoryTable} TO [{Reader}]");
+        var applied = await ApplyOperation.RunAsync(
+            new SqlServerProvider(), ledger, new ApplyOperation.Request(_dir, UrlFor(Reader)));
+        Assert.True(applied.Success, string.Join("; ", applied.Errors.Select(e => e.Text)));
+        Assert.Equal([true], (await ledger.ReadAsync(_db.Url, "declarative")).Select(e => e.Succeeded));
     }
 
     private void Write(string relativePath, string content)

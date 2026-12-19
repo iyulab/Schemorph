@@ -76,6 +76,28 @@ public sealed class ApplyOperationFailureTests
     }
 
     [Fact]
+    public async Task A_history_that_cannot_be_written_is_found_out_before_the_publish()
+    {
+        var ledger = new FakeLedger { Obstacle = "it may not INSERT into the table" };
+        var provider = new FakeProvider
+        {
+            Ledger = ledger, DesiredState = new FakeDesiredState(), Programmables = new([], []), ApplyOutcome = Published(),
+            Computed = new CompareResult([], [], ""),
+        };
+        var announced = false;
+
+        var outcome = await ApplyOperation.RunAsync(provider, ledger, new ApplyOperation.Request("schema", Conn), _ => announced = true);
+
+        Assert.Equal((false, ApplyOperation.FailureStage.Publish), (outcome.Success, outcome.Stage));
+        var error = Assert.Single(outcome.Errors);
+        Assert.Equal("SCHEMORPH019", error.Code);
+        Assert.Contains("it may not INSERT into the table", error.Text);
+        Assert.NotNull(outcome.Plan);
+        Assert.False(announced);
+        Assert.Empty(ledger.EnsureInitializedSessionsSeen);
+    }
+
+    [Fact]
     public async Task Redefine_failure_is_recorded_in_the_ledger_as_a_failure_row()
     {
         var ledger = new FakeLedger();

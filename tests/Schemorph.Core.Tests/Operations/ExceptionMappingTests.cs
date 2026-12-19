@@ -43,7 +43,7 @@ public sealed class ExceptionMappingTests
 
     // ApplyOperation turns these into an Outcome that says which stage stopped, so no surface ever catches one.
     private static readonly string[] BecomeAnApplyOutcome =
-        [nameof(PlanMismatchException), nameof(MigrationExecutionException), nameof(RedefineExecutionException)];
+        [nameof(PlanMismatchException), nameof(MigrationExecutionException), nameof(RedefineExecutionException), "HistoryUnavailableException"];
 
     [Fact]
     public void Every_other_exception_the_core_declares_has_a_code_of_its_own()

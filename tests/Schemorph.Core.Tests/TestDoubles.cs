@@ -172,6 +172,11 @@ internal sealed class FakeLedger : ILedgerStore
     /// <summary>Simulates a login that may not create the ledger table.</summary>
     public bool InitializeThrows { get; set; }
 
+    /// <summary>Why the history cannot be written, as the store finds out before an apply.</summary>
+    public string? Obstacle { get; set; }
+
+    public Task<string?> FindObstacleAsync(string connectionString, CancellationToken ct = default) => Task.FromResult(Obstacle);
+
     public List<IApplySession?> EnsureInitializedSessionsSeen { get; } = new();
     public List<IApplySession?> AppendSessionsSeen { get; } = new();
 

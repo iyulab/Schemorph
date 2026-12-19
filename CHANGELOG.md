@@ -19,12 +19,14 @@ change **additively**: consumers must ignore properties they do not know.
 
 ### Fixed
 
+- **SQL Server: an apply that cannot write the history table stops before it changes anything** (`SCHEMORPH019`, code
+  `apply_failed`). The tables were published first, and the run then failed with a permission error and left no record
+  of the change.
 - **PostgreSQL: a view, trigger or function is defined after the routines it calls.** Only the tables and views it
   reads were counted, so on an empty database the apply failed with `42883` whenever the routine's name came later in
   the alphabet, and rolled back.
 - **PostgreSQL: a routine with a `BEGIN ATOMIC` body can be applied**, in a desired-state file or a migration. The text
   was cut at the first semicolon inside the body and every apply failed with `42601`.
-
 - **PostgreSQL: tables that reference each other can be dropped together.** They were dropped in name order, so when a
   table went before one whose foreign key points at it the whole apply failed with `2BP01` and rolled back.
 

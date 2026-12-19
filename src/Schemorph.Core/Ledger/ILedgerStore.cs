@@ -13,6 +13,12 @@ public interface ILedgerStore
     /// <summary>Create the ledger table if it does not exist.</summary>
     Task EnsureInitializedAsync(string connectionString, IApplySession? session = null, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Why this login could not write the history, or null when nothing is known to stand in the way. Read-only. Asked
+    /// before an apply that commits as it goes, so that nothing is published that could not be recorded afterwards.
+    /// </summary>
+    Task<string?> FindObstacleAsync(string connectionString, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+
     /// <summary>Append entries for changes that were applied.</summary>
     Task AppendAsync(string connectionString, IReadOnlyList<LedgerEntry> entries, IApplySession? session = null, CancellationToken cancellationToken = default);
 
