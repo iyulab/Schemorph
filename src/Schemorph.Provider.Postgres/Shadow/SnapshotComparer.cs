@@ -22,6 +22,7 @@ internal static class SnapshotComparer
     {
         var changes = new List<RawChange>();
         var liveByName = live.ToDictionary(t => t.Name, StringComparer.Ordinal);
+        var (tree, liveTree) = (new PartitionTree(desired), new PartitionTree(live));
         var desiredNames = desired.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
 
         foreach (var want in desired)
@@ -33,7 +34,11 @@ internal static class SnapshotComparer
             }
 
             if (want.PartitionKey != have.PartitionKey || want.PartitionOf != have.PartitionOf
-                || !ColumnsEqual(want, have) || !ConstraintsEqual(want, have) || !IndexesEqual(want, have))
+                || !(want.PartitionOf is null || have.PartitionOf is null
+                    ? ColumnsEqual(want, have)
+                    : PartitionTree.Own(want, tree.Root(want)).SequenceEqual(PartitionTree.Own(have, tree.Root(want))))
+                || !ConstraintsEqual(want, have) 
+                || !IndexesEqual(PartitionTree.OwnIndexes(tree, liveTree, want, have), have.Indexes))
             {
                 changes.Add(new RawChange("Change", "Table", want.Name));
             }
@@ -67,16 +72,21 @@ internal static class SnapshotComparer
     {
         var liveByName = live.ToDictionary(t => t.Name, StringComparer.Ordinal);
         var changed = new List<string>();
+        var desiredTree = new PartitionTree(desired);
+        var liveTree = new PartitionTree(live);
 
-        foreach (var want in desired)
+        foreach (var table in desired)
         {
-            if (!liveByName.TryGetValue(want.Name, out var have)) continue;
+            if (!liveByName.TryGetValue(table.Name, out var have)) continue;
+            // A partition's columns are the ones of the table at the top.
+            var want = desiredTree.Root(table);
+            have = liveTree.Root(have);
 
             var haveColumns = have.Columns.ToDictionary(c => c.Name, StringComparer.Ordinal);
             var anyColumnChanged = want.Columns.Any(c =>
                 haveColumns.TryGetValue(c.Name, out var existing) && c != existing);
 
-            if (anyColumnChanged) changed.Add(want.Name);
+            if (anyColumnChanged) changed.Add(table.Name);
         }
 
         return changed;
@@ -111,7 +121,7 @@ internal static class SnapshotComparer
     // direction, NULLS placement, operator class, collation, INCLUDE columns and
     // predicate alike. A projection over columns cannot do that, and reporting
     // two such indexes as equal is drift the tool would never plan away.
-    private static bool IndexesEqual(PostgresTable a, PostgresTable b)
-        => a.Indexes.OrderBy(i => i.Name, StringComparer.Ordinal)
-            .SequenceEqual(b.Indexes.OrderBy(i => i.Name, StringComparer.Ordinal));
+    private static bool IndexesEqual(IReadOnlyList<PostgresIndex> a, IReadOnlyList<PostgresIndex> b)
+        => a.OrderBy(i => i.Name, StringComparer.Ordinal)
+            .SequenceEqual(b.OrderBy(i => i.Name, StringComparer.Ordinal));
 }

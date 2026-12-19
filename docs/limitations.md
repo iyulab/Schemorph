@@ -219,23 +219,33 @@ for what it moves, what it leaves when a statement fails, and why re-running con
 The declared index never carries the keyword: how an index is built is a property of the
 apply, not of the state.
 
-What the option does not cover: **a partitioned table's indexes** (a change to a
-partitioned table is refused — see the next section), **PRIMARY KEY,
+What the option does not cover: **a partitioned table's indexes and
+foreign keys** (the engine has neither a concurrent nor a `NOT VALID` form for them; they are
+built in the transaction, and `SCHEMORPH110` says which lock they hold), **PRIMARY KEY,
 UNIQUE and EXCLUDE constraints** (no `NOT VALID` form, so they are added in the
 transaction as before), and **SQL Server**, whose online options are a separate decision
 (the option is refused there with `not_implemented`). A migration that needs an index the
 online stage builds cannot use it in the same apply - migrations run before the stage.
 
-## PostgreSQL partitioned tables are compared, not changed yet
+## A PostgreSQL table cannot be repartitioned by a desired state
 
 A partitioned table and each of its partitions are tables of their own: `inspect` writes a
-file for each, and a database whose partitioning matches its files is in sync. The tables,
-views and functions next to them are managed as always. What is not done yet is changing
-the partitioning: when a partitioned table or a partition differs from its file, or exists
-on one side only, `diff`, `apply` and `status` refuse with `not_implemented`, name each one
-and say how it differs, and run nothing. Create or change it in the database yourself (a
-migration can), and bring the files in line.
+file for each, and each is created, changed and dropped as its file says. What the engine has
+no statement for is refused with `not_implemented`, naming each table, before anything runs:
+another partition key, an ordinary table that becomes partitioned or a partition (and the
+other way round), a partition that moves to another parent, and a changed generation expression
+of a partition's own. Each of these takes a new table and the rows moved over — do it in the
+database or in a migration, and bring the files in line.
 
+- A changed bound detaches the partition and attaches it with the new one in the same
+  transaction. Its rows stay; the engine reads them all to check them against the new bound,
+  and one that does not fit fails the apply. So does a row in another table whose foreign key
+  points into the partition: the engine does not detach it then.
+- A partition no file declares is dropped with its rows, behind the same gate as any table
+  (`SCHEMORPH001`). To keep the rows, detach the partition in a migration and declare it as a
+  table.
+- Adding a partition next to a default one fails when the default partition holds rows that
+  belong to the new one; `SCHEMORPH111` says so in the plan. Move them in a pre-stage script.
 - A partition's file holds only what is its own. The columns, constraints and indexes it has
   because its parent has them belong to the parent's file; a default, a generation expression
   or a `NOT NULL` the partition has and the parent does not is in the partition's column list.
@@ -245,6 +255,9 @@ migration can), and bring the files in line.
 - Refused wherever they are met: a partition that is a foreign table, a partition whose
   parent is in another schema, and (before PostgreSQL 17) a partition with an identity column
   of its own.
+- An index of a partition's own that fits an index of its parent is taken over by the parent's
+  when that one is built later: the file still matches. The engine does not compare the sort
+  direction when it decides that an index fits.
 - Table inheritance that is not partitioning (`INHERITS`) is refused as well, in a file and in
   the target schema: `not_implemented`, naming the file or the tables.
 

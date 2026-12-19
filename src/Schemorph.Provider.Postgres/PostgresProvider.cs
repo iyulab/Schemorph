@@ -467,7 +467,7 @@ public sealed class PostgresProvider : IDatabaseProvider
         var live = await CatalogReader.ReadTablesAsync(
             connectionString, schema, normalizeSameSchemaReferences: true, cancellationToken, session);
         var tableChanges = SnapshotComparer.Compare(desired, live);
-        RefusePartitionedChanges(tableChanges, desired, live);
+        RefuseRepartitioning(desired, live);
 
         // Programmable objects are created and changed by re-definition, never here —
         // but a file that is deleted leaves its object behind, and only a comparison of
@@ -511,6 +511,7 @@ public sealed class PostgresProvider : IDatabaseProvider
         var messages = (SynthesisGap(changes, statements) is { } gap ? new[] { gap } : Array.Empty<RawMessage>())
             .Concat(keptOverloads.Select(KeptOverloadWarning))
             .Concat(LockWarnings(statements, online))
+            .Concat(DefaultPartitionWarnings(desired, live))
             .Concat(sameOverload.Select(names => new RawMessage("Error", "SCHEMORPH004",
                 $"{string.Join(" and ", names)} are one overload: the engine resolves their argument types to the " +
                 "same types, so two files define it. Keep one.")))
@@ -526,26 +527,43 @@ public sealed class PostgresProvider : IDatabaseProvider
     }
 
     /// <summary>
-    /// Partitioned tables and partitions are compared, not changed yet: what matches its file needs no statement, and
-    /// anything else is refused by name instead of being planned as an ordinary table's change.
+    /// What the engine has no statement for: another partition key, an ordinary table that becomes partitioned or a
+    /// partition, a partition that moves. Each takes a new table and the rows moved over, which is a migration's work;
+    /// planning it as a drop and a create would lose them.
     /// </summary>
-    private static void RefusePartitionedChanges(
-        IReadOnlyList<RawChange> changes, IReadOnlyList<PostgresTable> desired, IReadOnlyList<PostgresTable> live)
+    private static void RefuseRepartitioning(IReadOnlyList<PostgresTable> desired, IReadOnlyList<PostgresTable> live)
     {
-        var partitioning = desired.Concat(live)
-            .Where(t => t.PartitionKey is not null || t.PartitionOf is not null)
-            .Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
-        var refused = changes.Where(c => partitioning.Contains(c.ObjectName)).ToList();
+        var (wanted, existing) = (new PartitionTree(desired), new PartitionTree(live));
+        var refused = desired
+            .Select(want => (want.Name, Why: existing.Find(want.Name) is { } have
+                ? PartitionTree.NoWayFrom(wanted, existing, want, have) : null))
+            .Where(t => t.Why is not null).ToList();
         if (refused.Count == 0) return;
 
         throw Unsupported(
-            "changing a partitioned table or a partition (they are compared, and these do not match their files: " +
-            string.Join(", ", refused.Select(c => $"{DesiredStateRenderer.Quote(c.ObjectName)} ({c.Operation switch
-            {
-                "Add" => "declared, not in the database",
-                "Delete" => "in the database, not declared",
-                _ => "different",
-            }})")) + ")");
+            "changing how an existing table is partitioned; move the rows to a new table in a migration (" +
+            string.Join(", ", refused.Select(t => $"{DesiredStateRenderer.Quote(t.Name)}: {t.Why}")) + ")");
+    }
+
+    /// <summary>
+    /// <c>SCHEMORPH111</c>, one per partitioned table: a partition is added, or gets another bound, next to a default
+    /// partition that stays.
+    /// </summary>
+    private static IEnumerable<RawMessage> DefaultPartitionWarnings(
+        IReadOnlyList<PostgresTable> desired, IReadOnlyList<PostgresTable> live)
+    {
+        var liveByName = live.ToDictionary(t => t.Name, StringComparer.Ordinal);
+        var defaults = desired.Where(t => t.PartitionOf is { Bound: "DEFAULT" }
+                && liveByName.GetValueOrDefault(t.Name)?.PartitionOf == t.PartitionOf)
+            .ToDictionary(t => t.PartitionOf!.Parent, t => t.Name, StringComparer.Ordinal);
+        return desired
+            .Where(t => t.PartitionOf is { } of && defaults.ContainsKey(of.Parent)
+                && liveByName.GetValueOrDefault(t.Name)?.PartitionOf != of)
+            .GroupBy(t => t.PartitionOf!.Parent, StringComparer.Ordinal)
+            .OrderBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => new RawMessage("Warning", "SCHEMORPH111",
+                $"{g.Key}: its default partition {defaults[g.Key]} is scanned for rows that belong to " +
+                $"{string.Join(", ", g.Select(t => t.Name))}, and one such row fails the apply. Move them out first, in a pre-stage script."));
     }
 
     /// <summary>
@@ -564,6 +582,7 @@ public sealed class PostgresProvider : IDatabaseProvider
     {
         var desiredByName = desired.ToDictionary(t => t.Name, StringComparer.Ordinal);
         var liveByName = live.ToDictionary(t => t.Name, StringComparer.Ordinal);
+        var (desiredTree, liveTree) = (new PartitionTree(desired), new PartitionTree(live));
         var undeclaredViews = undeclared.Where(u => u.ObjectType == "View")
             .Select(u => u.ObjectName).ToHashSet(StringComparer.Ordinal);
 
@@ -573,6 +592,8 @@ public sealed class PostgresProvider : IDatabaseProvider
             if (!liveByName.TryGetValue(read.Source, out var have)) return false;
             if (!desiredByName.TryGetValue(read.Source, out var want)) return true;
             if (read.Column is null) return false;
+            // A partition's columns are the ones of the table at the top.
+            (want, have) = (desiredTree.Root(want), liveTree.Root(have));
             var wantColumn = want.Columns.FirstOrDefault(c => c.Name == read.Column);
             var haveColumn = have.Columns.FirstOrDefault(c => c.Name == read.Column);
             return wantColumn is null
@@ -709,7 +730,7 @@ public sealed class PostgresProvider : IDatabaseProvider
     /// </summary>
     private static bool AddsColumn(PostgresTable? want, PostgresTable? have)
     {
-        if (want is null || have is null) return false;
+        if (want is null || have is null || want.PartitionOf is not null) return false;   // a partition's columns are its parent's
 
         var existing = have.Columns.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
 
@@ -761,7 +782,7 @@ public sealed class PostgresProvider : IDatabaseProvider
     /// </summary>
     private static bool DropsColumn(PostgresTable? want, PostgresTable? have)
     {
-        if (want is null || have is null) return false;
+        if (want is null || have is null || want.PartitionOf is not null) return false;   // a partition's columns are its parent's
 
         var declared = want.Columns.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
 
@@ -807,7 +828,7 @@ public sealed class PostgresProvider : IDatabaseProvider
     /// </summary>
     private static bool RecreatesColumn(PostgresTable? want, PostgresTable? have)
     {
-        if (want is null || have is null) return false;
+        if (want is null || have is null || want.PartitionOf is not null) return false;   // a partition's columns are its parent's
 
         var live = have.Columns.ToDictionary(c => c.Name, StringComparer.Ordinal);
 
@@ -830,7 +851,7 @@ public sealed class PostgresProvider : IDatabaseProvider
     /// </summary>
     private static bool AddsNotNullWithoutDefault(PostgresTable? want, PostgresTable? have)
     {
-        if (want is null || have is null) return false;
+        if (want is null || have is null || want.PartitionOf is not null) return false;   // a partition's columns are its parent's
 
         var existing = have.Columns.Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
 
@@ -940,6 +961,15 @@ public sealed class PostgresProvider : IDatabaseProvider
                 : keepColumnsOf.Contains(t.Name) ? WithUndeclaredColumnsKept(t, liveByName[t.Name])
                 : t)
             .ToList();
+        // A column kept on a partitioned table is kept with what its partitions say of it.
+        var (asked, kept) = (new PartitionTree(desired), new PartitionTree(maskedDesired));
+        maskedDesired = maskedDesired.Select(t => t.PartitionOf is null || !liveByName.TryGetValue(t.Name, out var have) ? t
+            : t with
+            {
+                Columns = [.. t.Columns, .. have.Columns.Where(c => PartitionTree.ColumnOf(t, c.Name) is null
+                    && PartitionTree.ColumnOf(kept.Root(t), c.Name) is not null
+                    && PartitionTree.ColumnOf(asked.Root(t), c.Name) is null)],
+            }).ToList();
         var maskedLive = live
             .Where(t => !excludedNames.Contains(t.Name) || maskedDesired.Any(d => d.Name == t.Name))
             .ToList();

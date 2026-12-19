@@ -18,7 +18,9 @@ namespace Schemorph.Provider.Postgres.Shadow;
 /// Statement order mirrors the rewriter's dependency classes: constraint
 /// drops release columns, tables exist before columns move, foreign keys come
 /// after every non-FK constraint (their unique targets), drops of whole
-/// tables come last.
+/// tables come last. A partition that goes or gets another bound is detached before any
+/// partition is attached or created, so a range can pass from one to another; a new one
+/// is created when its parent's columns are what they will be.
 /// </summary>
 internal static class DdlSynthesizer
 {
@@ -75,6 +77,9 @@ internal static class DdlSynthesizer
         string targetSchema, IReadOnlyList<PostgresTable> desired, IReadOnlyList<PostgresTable> live, bool online = false)
     {
         var constraintDrops = new List<Statement>();
+        var detaches = new List<Statement>();
+        var attaches = new List<Statement>();
+        var partitionCreates = new List<(int Depth, Statement Statement)>();
         var indexDrops = new List<Statement>();
         var tableCreates = new List<Statement>();
         var columnChanges = new List<Statement>();
@@ -92,37 +97,74 @@ internal static class DdlSynthesizer
             ? TablesReferencedByAddedForeignKeys(desired, liveByName)
             : new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var want in desired)
+        var desiredTree = new PartitionTree(desired);
+        var liveTree = new PartitionTree(live);
+
+        // Parents first: a change to a parent's column reaches its partitions, and what a partition says of its own is
+        // said again after it.
+        foreach (var want in desired.OrderBy(desiredTree.Depth))
         {
             var qualified = Qualified(targetSchema, want.Name);
 
             if (!liveByName.TryGetValue(want.Name, out var have))
             {
-                tableCreates.Add(new Statement(want.Name, CreateTable(qualified, want)));
+                var create = new Statement(want.Name, CreateTable(targetSchema, want));
+                if (want.PartitionOf is null) tableCreates.Add(create);
+                else partitionCreates.Add((desiredTree.Depth(want), create));
                 foreach (var constraint in want.Constraints)
                 {
-                    AddConstraint(want.Name, qualified, constraint, constraintAdds, foreignKeyAdds);
+                    AddConstraint(want, qualified, constraint, constraintAdds, foreignKeyAdds);
                 }
                 foreach (var index in want.Indexes)
                 {
-                    indexCreates.Add(CreateIndex(want.Name, index));
+                    indexCreates.Add(CreateIndex(want, index));
                 }
                 continue;
             }
 
-            SynthesizeColumns(qualified, want, have, columnChanges);
+            if (want.PartitionOf is { } partition)
+            {
+                if (partition.Bound != have.PartitionOf?.Bound)
+                {
+                    detaches.Add(Detach(targetSchema, want.Name, partition.Parent));
+                    attaches.Add(new Statement(want.Name,
+                        $"ALTER TABLE {Qualified(targetSchema, partition.Parent)} ATTACH PARTITION {qualified} {partition.Bound};")
+                        { Holds = Held.AttachScan });
+                }
+                SynthesizePartitionColumns(qualified, want, have, desiredTree, liveTree, columnChanges);
+            }
+            else
+            {
+                SynthesizeColumns(qualified, want, have, columnChanges);
+            }
             SynthesizeConstraints(qualified, want, have, constraintDrops, constraintAdds, foreignKeyAdds, onlineValidations);
-            SynthesizeIndexes(targetSchema, want, have, indexDrops, indexCreates, onlineIndexes, referencedByAddedKeys);
+            SynthesizeIndexes(
+                targetSchema, want with { Indexes = PartitionTree.OwnIndexes(desiredTree, liveTree, want, have) }, have, indexDrops, indexCreates, onlineIndexes, referencedByAddedKeys);
         }
 
-        var tableDrops = DropTables(targetSchema, live.Where(t => !desiredNames.Contains(t.Name)).ToList());
+        // A partition whose parent stays is detached and then dropped: a foreign key that points at the parent has a part
+        // of its own for each partition, and that part refuses the drop.
+        var dropped = live.Where(t => !desiredNames.Contains(t.Name)).ToList();
+        var leaving = dropped.Where(t => t.PartitionOf is { } of && desiredNames.Contains(of.Parent)).ToList();
+        detaches.AddRange(leaving.Select(t => Detach(targetSchema, t.Name, t.PartitionOf!.Parent)));
+
+        // The detach also refuses while a row points at the partition, so the keys of a table that is dropped go before it.
+        var above = leaving.SelectMany(liveTree.Above).Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        bool HoldsTheDetach(PostgresConstraint c) => IsForeignKey(c) && above.Contains(ReferencedTable(c.Definition) ?? "");
+        constraintDrops.AddRange(dropped.SelectMany(t => t.Constraints.Where(HoldsTheDetach)
+            .Select(c => DropConstraint(targetSchema, t.Name, c))));
+        var tableDrops = DropTables(targetSchema,
+            dropped.Select(t => t with { Constraints = [.. t.Constraints.Where(c => !HoldsTheDetach(c))] }).ToList(), liveTree);
 
         return Classify(
         [
             .. constraintDrops,
             .. indexDrops,
+            .. detaches,
+            .. attaches,
             .. tableCreates,
             .. columnChanges,
+            .. partitionCreates.OrderBy(p => p.Depth).Select(p => p.Statement),
             .. constraintAdds,
             .. indexCreates,
             .. foreignKeyAdds,
@@ -135,28 +177,30 @@ internal static class DdlSynthesizer
     }
 
     /// <summary>
-    /// The drops, each table after the ones whose foreign keys point at it. Where keys run in a circle no order works,
-    /// so the keys among the tables left are dropped first.
+    /// The drops, each table after its partitions and after the ones whose foreign keys point at it (a key to a
+    /// partitioned table points at its partitions too). Where keys run in a circle no order works, so the keys among the
+    /// tables left are dropped first.
     /// </summary>
-    private static IReadOnlyList<Statement> DropTables(string targetSchema, IReadOnlyList<PostgresTable> dropped)
+    private static IReadOnlyList<Statement> DropTables(
+        string targetSchema, IReadOnlyList<PostgresTable> dropped, PartitionTree tree)
     {
         var statements = new List<Statement>();
         var left = dropped.ToList();
         var keysDropped = false;
 
-        bool PointsAt(PostgresTable from, PostgresTable to)
-            => !keysDropped && from != to
-                && from.Constraints.Any(c => IsForeignKey(c) && ReferencedTable(c.Definition) == to.Name);
+        bool GoesBefore(PostgresTable first, PostgresTable then)
+            => first != then && (first.PartitionOf?.Parent == then.Name
+                || !keysDropped && first.Constraints.Any(c => IsForeignKey(c) && ReferencedTable(c.Definition) is { } target
+                    && (target == then.Name || tree.Above(then).Any(above => above.Name == target))));
 
         while (left.Count > 0)
         {
-            var next = left.FirstOrDefault(table => !left.Any(other => PointsAt(other, table)));
+            var next = left.FirstOrDefault(table => !left.Any(other => GoesBefore(other, table)));
             if (next is null)
             {
                 statements.AddRange(left.SelectMany(table => table.Constraints
                     .Where(c => IsForeignKey(c) && left.Any(other => ReferencedTable(c.Definition) == other.Name))
-                    .Select(c => new Statement(table.Name,
-                        $"ALTER TABLE {Qualified(targetSchema, table.Name)} DROP CONSTRAINT {DesiredStateRenderer.Quote(c.Name)};"))));
+                    .Select(c => DropConstraint(targetSchema, table.Name, c))));
                 keysDropped = true;
                 continue;
             }
@@ -165,6 +209,12 @@ internal static class DdlSynthesizer
         }
         return statements;
     }
+
+    private static Statement DropConstraint(string targetSchema, string table, PostgresConstraint constraint)
+        => new(table, $"ALTER TABLE {Qualified(targetSchema, table)} DROP CONSTRAINT {DesiredStateRenderer.Quote(constraint.Name)};");
+
+    private static Statement Detach(string targetSchema, string partition, string parent)
+        => new(partition, $"ALTER TABLE {Qualified(targetSchema, parent)} DETACH PARTITION {Qualified(targetSchema, partition)};");
 
     /// <summary>
     /// Keeps the lock-and-work mark (<see cref="Statement.Holds"/>) only where it describes what a busy table goes
@@ -190,6 +240,7 @@ internal static class DdlSynthesizer
         public static readonly HeldWork CheckScan = new("ACCESS EXCLUSIVE", "scans every row", BlocksReads: true, Online: true);
         public static readonly HeldWork ForeignKeyScan = new("SHARE ROW EXCLUSIVE", "scans every row", BlocksReads: false, Online: true);
         public static readonly HeldWork KeyIndex = new("ACCESS EXCLUSIVE", "builds an index", BlocksReads: true, Online: false);
+        public static readonly HeldWork AttachScan = new("ACCESS EXCLUSIVE", "scans every row", BlocksReads: true, Online: false);
         public static readonly HeldWork Index = new("SHARE", "builds an index", BlocksReads: false, Online: true);
 
         /// <summary>The mark of adding <paramref name="constraint"/> as written (not <c>NOT VALID</c>).</summary>
@@ -387,6 +438,41 @@ internal static class DdlSynthesizer
         }
     }
 
+    /// <summary>
+    /// What a partition says of its own about its parent's columns: a default, a NOT NULL. Altering the parent's column
+    /// writes the parent's answer over it, so a column changed above is said again here — carried by the table whose
+    /// change made it necessary, because nothing about the partition itself is different.
+    /// </summary>
+    private static void SynthesizePartitionColumns(
+        string qualified, PostgresTable want, PostgresTable have,
+        PartitionTree desired, PartitionTree live, List<Statement> statements)
+    {
+        var root = desired.Root(want);
+        foreach (var name in want.Columns.Concat(have.Columns).Select(c => c.Name).Distinct(StringComparer.Ordinal))
+        {
+            if (PartitionTree.ColumnOf(root, name) is null) continue;   // dropped with the parent's
+            var wanted = PartitionTree.ColumnOf(want, name);
+            var existing = PartitionTree.ColumnOf(have, name);
+            var own = wanted?.Default != existing?.Default || wanted?.NotNull != existing?.NotNull;
+            var changedAbove = PartitionTree.ChangedAbove(desired, live, want, name);
+            if (!own && (changedAbove is null || wanted is null)) continue;
+
+            var alter = $"ALTER TABLE {qualified} ALTER COLUMN {DesiredStateRenderer.Quote(name)}";
+            void Add(string change, HeldWork? held = null)
+                => statements.Add(new Statement(own ? want.Name : changedAbove!.Name, $"{alter} {change};") { Holds = held });
+
+            if (wanted?.Default is not null || existing?.Default is not null)
+            {
+                Add(desired.DefaultOf(want, name) is { } expression ? $"SET DEFAULT {expression}" : "DROP DEFAULT");
+            }
+            if (wanted is { NotNull: true } || existing is { NotNull: true })
+            {
+                if (desired.IsNotNull(want, name)) Add("SET NOT NULL", live.IsNotNull(have, name) ? null : Held.NotNullScan);
+                else Add("DROP NOT NULL");
+            }
+        }
+    }
+
     private static void SynthesizeConstraints(
         string qualified, PostgresTable want, PostgresTable have,
         List<Statement> drops, List<Statement> adds, List<Statement> foreignKeyAdds,
@@ -426,7 +512,7 @@ internal static class DdlSynthesizer
                 continue;
             }
 
-            AddConstraint(want.Name, qualified, constraint, adds, foreignKeyAdds, onlineValidations);
+            AddConstraint(want, qualified, constraint, adds, foreignKeyAdds, onlineValidations);
         }
     }
 
@@ -459,7 +545,7 @@ internal static class DdlSynthesizer
         // An index the online stage rebuilds is dropped there too, right before its build; every other
         // drop stays where it was.
         bool BuiltOnline(PostgresIndex index)
-            => onlineIndexes is not null && OnlineCreate(want.Name, index, referencedByAddedKeys.Contains(want.Name)) is not null;
+            => onlineIndexes is not null && OnlineCreate(want, index, referencedByAddedKeys.Contains(want.Name)) is not null;
 
         foreach (var index in have.Indexes)
         {
@@ -482,7 +568,7 @@ internal static class DdlSynthesizer
             if (unchanged) continue;
 
             if (onlineIndexes is not null
-                && OnlineCreate(want.Name, index, referencedByAddedKeys.Contains(want.Name)) is { } build)
+                && OnlineCreate(want, index, referencedByAddedKeys.Contains(want.Name)) is { } build)
             {
                 if (existing is not null)
                 {
@@ -495,19 +581,20 @@ internal static class DdlSynthesizer
             }
             else
             {
-                creates.Add(CreateIndex(want.Name, index));
+                creates.Add(CreateIndex(want, index));
             }
         }
     }
 
     /// <summary>
     /// The concurrent form of an index's <c>CREATE INDEX</c>, or null when it has to be built inside the
-    /// transaction: a unique index a foreign key added by the same plan points at, or a definition that is
+    /// transaction: an index of a partitioned table (the engine has no concurrent form), a unique index a foreign key added by the same plan points at, or a definition that is
     /// not in the shape <c>pg_get_indexdef</c> produces (nothing is guessed - an unrecognised text stays
     /// exactly where it was).
     /// </summary>
-    private static Statement? OnlineCreate(string objectName, PostgresIndex index, bool referencedByAddedKey)
+    private static Statement? OnlineCreate(PostgresTable table, PostgresIndex index, bool referencedByAddedKey)
     {
+        if (table.PartitionKey is not null) return null;
         var definition = index.Definition.TrimEnd(';', ' ', '\r', '\n');
         const string unique = "CREATE UNIQUE INDEX ";
         const string plain = "CREATE INDEX ";
@@ -528,17 +615,21 @@ internal static class DdlSynthesizer
             return null;
         }
         if (isUnique && referencedByAddedKey) return null;
-        return new Statement(objectName, concurrent + ";", Online: true);
+        return new Statement(table.Name, concurrent + ";", Online: true);
     }
 
     // The definition is the engine's own CREATE INDEX with the schema removed
     // from its ON clause, so it lands in the target schema by the search_path
     // the executor sets — the same contract the constraint definitions run under.
-    private static Statement CreateIndex(string objectName, PostgresIndex index)
-        => new(objectName, $"{index.Definition.TrimEnd(';', ' ', '\r', '\n')};") { Holds = Held.Index };
+    private static Statement CreateIndex(PostgresTable table, PostgresIndex index)
+        => new(table.Name, $"{index.Definition.TrimEnd(';', ' ', '\r', '\n')};") { Holds = InPlace(table, Held.Index) };
+
+    /// <summary>The mark on a partitioned table, whose indexes and foreign keys have no online form.</summary>
+    private static HeldWork? InPlace(PostgresTable table, HeldWork? held)
+        => table.PartitionKey is not null && (held == Held.Index || held == Held.ForeignKeyScan) ? held with { Online = false } : held;
 
     private static void AddConstraint(
-        string objectName, string qualified, PostgresConstraint constraint,
+        PostgresTable table, string qualified, PostgresConstraint constraint,
         List<Statement> adds, List<Statement> foreignKeyAdds, List<Statement>? onlineValidations = null)
     {
         var target = IsForeignKey(constraint) ? foreignKeyAdds : adds;
@@ -546,31 +637,42 @@ internal static class DdlSynthesizer
 
         // With the online stage, a CHECK or FOREIGN KEY on a table that already exists is added NOT VALID -
         // enforced for new rows at once, a metadata-only change - and its existing rows are validated after
-        // the commit. PRIMARY KEY, UNIQUE and EXCLUDE have no NOT VALID form and stay as they are.
-        if (onlineValidations is not null
+        // the commit. PRIMARY KEY, UNIQUE and EXCLUDE have no NOT VALID form and stay as they are, and so does a
+        // partitioned table's foreign key.
+        if (onlineValidations is not null && !(IsForeignKey(constraint) && table.PartitionKey is not null)
             && (IsForeignKey(constraint) || constraint.Definition.StartsWith("CHECK", StringComparison.Ordinal))
             && !constraint.Definition.EndsWith(" NOT VALID", StringComparison.Ordinal))
         {
-            target.Add(new Statement(objectName,
+            target.Add(new Statement(table.Name,
                 $"ALTER TABLE {qualified} ADD CONSTRAINT {name} {constraint.Definition} NOT VALID;"));
-            onlineValidations.Add(new Statement(objectName,
+            onlineValidations.Add(new Statement(table.Name,
                 $"ALTER TABLE {qualified} VALIDATE CONSTRAINT {name};", Online: true));
             return;
         }
 
-        target.Add(new Statement(objectName,
-            $"ALTER TABLE {qualified} ADD CONSTRAINT {name} {constraint.Definition};") { Holds = Held.Of(constraint) });
+        target.Add(new Statement(table.Name,
+            $"ALTER TABLE {qualified} ADD CONSTRAINT {name} {constraint.Definition};") { Holds = InPlace(table, Held.Of(constraint)) });
     }
 
-    private static string CreateTable(string qualified, PostgresTable table)
+    private static string CreateTable(string targetSchema, PostgresTable table)
     {
-        var sql = new StringBuilder("CREATE TABLE ").Append(qualified).Append(" (");
+        var sql = new StringBuilder("CREATE TABLE ").Append(Qualified(targetSchema, table.Name));
+        var partitionBy = table.PartitionKey is null ? "" : $" PARTITION BY {table.PartitionKey}";
+        if (table.PartitionOf is { } partition)
+        {
+            sql.Append(" PARTITION OF ").Append(Qualified(targetSchema, partition.Parent));
+            if (table.Columns.Count > 0)
+                sql.Append(" (").AppendJoin(", ", table.Columns.Select(DesiredStateRenderer.RenderPartitionColumn)).Append(')');
+            return sql.Append(' ').Append(partition.Bound).Append(partitionBy).Append(';').ToString();
+        }
+
+        sql.Append(" (");
         for (var i = 0; i < table.Columns.Count; i++)
         {
             if (i > 0) sql.Append(", ");
             sql.Append(DesiredStateRenderer.RenderColumn(table.Columns[i]));
         }
-        return sql.Append(");").ToString();
+        return sql.Append(')').Append(partitionBy).Append(';').ToString();
     }
 
     private static string Qualified(string schema, string table)

@@ -56,7 +56,7 @@ internal static class CatalogReader
         var columns = await ReadColumnsAsync(connection, schema, cancellationToken);
         if (partitioning.Count > 0) await ReadPartitionColumnsAsync(connection, schema, columns, cancellationToken);
         var constraints = await ReadConstraintsAsync(connection, schema, cancellationToken);
-        var indexes = await ReadIndexesAsync(
+        var (indexes, attachedIndexes) = await ReadIndexesAsync(
             connection, schema, normalizeSameSchemaReferences, cancellationToken);
 
         // Self-exclusion: Schemorph's own bookkeeping is invisible to inspect
@@ -79,6 +79,7 @@ internal static class CatalogReader
             {
                 PartitionKey = partitioning.GetValueOrDefault(name).Key,
                 PartitionOf = partitioning.GetValueOrDefault(name).Of,
+                AttachedIndexes = attachedIndexes.TryGetValue(name, out var a) ? a : [],
             })
             .ToList();
     }
@@ -208,20 +209,21 @@ internal static class CatalogReader
     // which is what lets comparison mode cut that one qualifier out of the
     // definition without guessing at quoting or parsing the statement.
     //
-    // An index the engine made for a partition because its parent has one is attached to the parent's
-    // (pg_inherits) and belongs to it.
+    // An index the engine made for a partition because its parent has one is attached to the parent's and belongs to it:
+    // the last column is the one at the top, null for an index of the table's own.
     private const string IndexesSql = """
         SELECT c.relname, i.relname, pg_get_indexdef(i.oid),
                quote_ident(n.nspname) || '.' || quote_ident(c.relname),
                quote_ident(c.relname),
-               x.indisvalid
+               x.indisvalid,
+               (SELECT top.relname FROM pg_class top
+                WHERE top.oid = pg_partition_root(i.oid) AND top.oid <> i.oid)
         FROM pg_index x
         JOIN pg_class c ON c.oid = x.indrelid
         JOIN pg_class i ON i.oid = x.indexrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = @schema AND c.relkind IN ('r', 'p')
           AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = i.oid)
-          AND NOT EXISTS (SELECT 1 FROM pg_inherits attached WHERE attached.inhrelid = i.oid)
         ORDER BY c.relname, i.relname
         """;
 
@@ -342,22 +344,22 @@ internal static class CatalogReader
         return result;
     }
 
-    private static async Task<Dictionary<string, List<PostgresIndex>>> ReadIndexesAsync(
+    private static async Task<(Dictionary<string, List<PostgresIndex>> Own, Dictionary<string, List<PostgresAttachedIndex>> Attached)> ReadIndexesAsync(
         NpgsqlConnection connection, string schema, bool unqualifyTable,
         CancellationToken cancellationToken)
     {
-        var result = new Dictionary<string, List<PostgresIndex>>(StringComparer.Ordinal);
+        var own = new Dictionary<string, List<PostgresIndex>>(StringComparer.Ordinal);
+        var attached = new Dictionary<string, List<PostgresAttachedIndex>>(StringComparer.Ordinal);
         await foreach (var row in QueryAsync(connection, IndexesSql, schema, cancellationToken))
         {
             var definition = OnEveryPartition(row.GetString(2), row.GetString(3));
-            Bucket(result, row.GetString(0)).Add(new PostgresIndex(
-                row.GetString(1),
-                unqualifyTable
-                    ? UnqualifyTable(definition, row.GetString(3), row.GetString(4))
-                    : definition,
-                IsValid: row.GetBoolean(5)));
+            if (unqualifyTable) definition = UnqualifyTable(definition, row.GetString(3), row.GetString(4));
+            if (row.IsDBNull(6))
+                Bucket(own, row.GetString(0)).Add(new PostgresIndex(row.GetString(1), definition, IsValid: row.GetBoolean(5)));
+            else
+                Bucket(attached, row.GetString(0)).Add(new PostgresAttachedIndex(row.GetString(1), definition, row.GetString(6)));
         }
-        return result;
+        return (own, attached);
     }
 
     /// <summary>

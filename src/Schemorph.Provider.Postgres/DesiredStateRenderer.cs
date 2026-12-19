@@ -103,7 +103,7 @@ internal static class DesiredStateRenderer
     }
 
     /// <summary>A partition's column as <c>PARTITION OF</c> lists it: no type, only what differs from the parent's.</summary>
-    private static string RenderPartitionColumn(PostgresColumn column)
+    internal static string RenderPartitionColumn(PostgresColumn column)
     {
         var type = " " + column.DataType;
         var rendered = RenderColumn(column);

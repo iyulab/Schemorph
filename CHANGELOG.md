@@ -7,6 +7,16 @@ change **additively**: consumers must ignore properties they do not know.
 
 ## Unreleased
 
+### Added
+
+- **PostgreSQL: partitioned tables and partitions are created, changed and dropped.** A new partition, a changed bound
+  (the partition is detached and attached, so its rows stay and the engine checks them), a partition no file declares
+  (a drop, gated like any other) and everything declared on the parent are planned, each on the table whose file says
+  it. Another partition key, or an ordinary table that becomes partitioned or a partition, is refused
+  (`not_implemented`) — see [limitations.md](docs/limitations.md).
+- **`SCHEMORPH111`** warns when a partition is added, or gets another bound, next to a default partition: rows of the
+  default partition that belong to it make the apply fail.
+
 ### Fixed
 
 - **PostgreSQL: a view, trigger or function is defined after the routines it calls.** Only the tables and views it

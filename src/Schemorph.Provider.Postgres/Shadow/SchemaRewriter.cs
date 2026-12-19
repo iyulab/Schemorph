@@ -117,6 +117,7 @@ internal static class SchemaRewriter
 
         var ordered = combined.Stmts.OrderBy(OrderClass).ToList();   // OrderBy is stable
         ordered = OrderCreatesByInlineForeignKeys(ordered);
+        ordered = OrderParentIndexesFirst(ordered);
         combined.Stmts.Clear();
         combined.Stmts.AddRange(ordered);
 
@@ -190,6 +191,27 @@ internal static class SchemaRewriter
         { IndexStmt: not null } => 3,
         _ => 1,
     };
+
+    /// <summary>
+    /// An index of a parent takes over an index of a partition that is there already and fits. Built first it finds none,
+    /// so what a partition declares reads as its own whatever the order of the files.
+    /// </summary>
+    private static List<RawStmt> OrderParentIndexesFirst(List<RawStmt> statements)
+    {
+        var parents = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var create in statements.Where(s => s.Stmt?.CreateStmt is not null))
+            foreach (var parent in PartitionedParents(create)) parents[create.Stmt.CreateStmt.Relation.Relname] = parent;
+        if (parents.Count == 0) return statements;
+
+        int Depth(string table)
+        {
+            var depth = 0;
+            while (depth <= parents.Count && parents.TryGetValue(table, out var parent)) (table, depth) = (parent, depth + 1);
+            return depth;
+        }
+        return [.. statements.OrderBy(OrderClass)
+            .ThenBy(s => s.Stmt?.IndexStmt is { } index ? Depth(index.Relation.Relname) : 0)];
+    }
 
     private static bool IsForeignKeyAdd(Node command)
         => command.AlterTableCmd?.Def?.Constraint?.Contype == ConstrType.ConstrForeign;

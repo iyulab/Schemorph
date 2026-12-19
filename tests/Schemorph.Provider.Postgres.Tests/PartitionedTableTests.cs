@@ -6,9 +6,8 @@ using Schemorph.Core.Providers;
 namespace Schemorph.Provider.Postgres.Tests;
 
 /// <summary>
-/// Partitioned tables and partitions are read and compared, each as a table of its own, and not changed yet. So a
-/// database that has them can be inspected and managed: what matches its file is in sync, the tables next to it change
-/// as always, and a change to the partitioning itself is refused by name before anything runs.
+/// Partitioned tables and partitions are read, compared and changed, each as a table of its own. What the engine has no
+/// statement for (another key, a table that becomes partitioned) is refused by name before anything runs.
 /// </summary>
 public sealed class PartitionedTableTests : IAsyncLifetime
 {
@@ -181,31 +180,195 @@ public sealed class PartitionedTableTests : IAsyncLifetime
         Assert.Empty(await PlannedAsync());
     }
 
-    [SkippableTheory]
-    [InlineData("Part_2026", "'2027-01-01'", "'2026-07-01'", "\"Part_2026\" (different)")]                      // the bound
-    [InlineData("Part_2027", "LIST", "RANGE", "\"Part_2027\" (different)")]                                  // the key
-    [InlineData("Part_2026", "DEFAULT 7", "DEFAULT 2", "\"Part_2026\" (different)")]                         // its own default
-    [InlineData("Part_2026", "\"Keep\" DESC", "\"Keep\"", "\"Part_2026\" (different)")]                    // its own index
-    [InlineData("Part", "\"N\" integer", "\"N\" bigint", "\"Part\" (different)")]                          // the parent's column
-    public async Task A_difference_in_the_partitioning_is_refused_by_name(string table, string from, string to, string named)
+    private async Task<ApplyOperation.Outcome> ApplyAsync(bool allowDestructive = false, bool online = false)
+        => await ApplyOperation.RunAsync(_provider, _ledger,
+            new ApplyOperation.Request(_dir, _url, AllowDestructive: allowDestructive, Online: online));
+
+    private async Task ConvergesAsync(string[] planned, bool online = false)
     {
-        if (table == "Part_2027") await File.WriteAllTextAsync(FileOf("Part_2027_a"), "");
+        Assert.Equal(planned.Order(StringComparer.Ordinal), (await PlannedAsync()).Order(StringComparer.Ordinal));
+        var outcome = await ApplyAsync(allowDestructive: true, online);
+        Assert.True(outcome.Success, string.Join("; ", outcome.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        Assert.Empty(await PlannedAsync());
+    }
+
+    private async Task<T> ScalarAsync<T>(string sql)
+    {
+        await using var connection = new NpgsqlConnection(_url);
+        await connection.OpenAsync();
+        return (T)(await new NpgsqlCommand(sql, connection).ExecuteScalarAsync())!;
+    }
+
+    private Task<long> RowsAsync() => ScalarAsync<long>("SELECT count(*) FROM \"Part\"");
+
+    [SkippableTheory]
+    [InlineData("Part_2026", "'2027-01-01'", "'2026-07-01'")]                       // the bound
+    [InlineData("Part_2026", "DEFAULT 7", "DEFAULT 2")]                             // its own default
+    [InlineData("Part_2026", "\"Keep\" DESC", "\"Keep\"")]                          // its own index
+    [InlineData("Part_2026", "< 100", "< 200")]                                     // its own constraint
+    [InlineData("Part_rest", "\"N\" NOT NULL DEFAULT NULL", "\"N\" DEFAULT NULL")]  // its own NOT NULL goes
+    [InlineData("Part_rest", "\"N\" NOT NULL DEFAULT NULL", "\"N\" NOT NULL")]      // back to the parent's default
+    [InlineData("Part", "\"N\" integer", "\"N\" bigint")]                           // the parent's column
+    [InlineData("Part", "DEFAULT 1", "DEFAULT 2")]                                  // the parent's default
+    [InlineData("Part", "\"Keep\" integer", "\"Keep\" integer,\n    \"New\" text")] // a new column
+    [InlineData("Part", "\"Keep\" integer", "\"Keep\" integer NOT NULL DEFAULT 1")]
+    public async Task A_change_is_planned_on_the_table_that_declares_it_and_converges(string table, string from, string to)
+    {
+        if (to.EndsWith("NOT NULL DEFAULT 1", StringComparison.Ordinal))
+            await ExecuteAsync("INSERT INTO \"Keep\" VALUES (1); UPDATE \"Part\" SET \"Keep\" = 1;");
         await EditAsync(table, from, to);
 
-        Assert.Contains(named, await RefusedAsync());
+        await ConvergesAsync([table]);
+
+        Assert.Equal(1L, await RowsAsync());
     }
 
     [SkippableFact]
-    public async Task A_partition_on_one_side_only_is_refused_not_planned_as_a_drop_or_an_ordinary_table()
+    public async Task A_column_dropped_from_the_parent_takes_what_the_partitions_say_about_it()
+    {
+        await File.WriteAllTextAsync(FileOf("Part"), string.Join("\n", (await File.ReadAllTextAsync(FileOf("Part")))
+            .ReplaceLineEndings("\n").Split('\n').Where(l => !l.Contains("\"N\"") && !l.Contains("\"CK_N\""))));
+        await EditAsync("Part_2026", "\"N\" DEFAULT 7", "\"Id\" DEFAULT 5");
+        await File.WriteAllTextAsync(FileOf("Part_rest"), $"CREATE TABLE \"{_live.Name}\".\"Part_rest\" PARTITION OF \"{_live.Name}\".\"Part\" DEFAULT;");
+        var keeps = await ApplyAsync();
+
+        Assert.True(keeps.Success, string.Join("; ", keeps.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        Assert.Equal(7, await ScalarAsync<int>(
+            $"INSERT INTO \"{_live.Name}\".\"Part_2026\" (\"Id\", \"Day\") VALUES (2, '2026-06-01') RETURNING \"N\""));
+        await ConvergesAsync(["Part"]);
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_index_added_to_the_parent_is_one_change_and_reaches_every_partition(bool online)
+    {
+        await File.AppendAllTextAsync(FileOf("Part"), $"CREATE INDEX \"IX_Keep\" ON \"{_live.Name}\".\"Part\" (\"Keep\");");
+
+        await ConvergesAsync(["Part"], online);
+
+        // Part, its four partitions and the one below Part_2027. The partition's own index fits, so it is the one used.
+        Assert.Equal(6L, await ScalarAsync<long>("SELECT count(*) FROM pg_partition_tree('\"IX_Keep\"')"));
+        Assert.Equal(1L, await ScalarAsync<long>("SELECT count(*) FROM pg_partition_tree('\"IX_Keep\"') WHERE relid = '\"IX_Own\"'::regclass"));
+
+        // The parent's index takes it along when it goes; the file still declares it.
+        await EditAsync("Part", $"CREATE INDEX \"IX_Keep\" ON \"{_live.Name}\".\"Part\" (\"Keep\");", "");
+        await ConvergesAsync(["Part", "Part_2026"], online);
+        Assert.Equal(1L, await ScalarAsync<long>("SELECT count(*) FROM pg_class WHERE oid = '\"IX_Own\"'::regclass"));
+    }
+
+    [SkippableFact]
+    public async Task Constraints_added_to_the_parent_with_the_online_stage_converge()
+    {
+        await File.AppendAllTextAsync(FileOf("Part"), $"""
+            ALTER TABLE "{_live.Name}"."Part" ADD CONSTRAINT "CK_New" CHECK ("Id" > 0);
+            ALTER TABLE "{_live.Name}"."Part" ADD CONSTRAINT "FK_New" FOREIGN KEY ("N") REFERENCES "{_live.Name}"."Keep" ("Id");
+            """);
+        await ExecuteAsync("INSERT INTO \"Keep\" VALUES (1);");
+
+        await ConvergesAsync(["Part"], online: true);
+    }
+
+    [SkippableFact]
+    public async Task A_range_can_pass_from_one_partition_to_another()
+    {
+        await ExecuteAsync("DELETE FROM \"Part\"");
+        await EditAsync("Part_2026", "FROM ('2026-01-01') TO ('2027-01-01')", "FROM ('2027-01-01') TO ('2028-01-01')");
+        await EditAsync("Part_2027", "FROM ('2027-01-01') TO ('2028-01-01')", "FROM ('2026-01-01') TO ('2027-01-01')");
+
+        await ConvergesAsync(["Part_2026", "Part_2027"]);
+    }
+
+    [SkippableFact]
+    public async Task A_bound_the_rows_do_not_fit_fails_and_changes_nothing()
+    {
+        await EditAsync("Part_2026", "'2026-01-01'", "'2026-07-01'");
+
+        var outcome = await ApplyAsync();
+
+        Assert.False(outcome.Success);
+        Assert.Equal(1L, await RowsAsync());
+        Assert.Equal(["Part_2026"], await PlannedAsync());
+    }
+
+    [SkippableFact]
+    public async Task The_files_build_an_empty_database()
+    {
+        await using var copy = await PostgresTestSchema.CreateAsync("SELECT 1;");
+        foreach (var file in Directory.GetFiles(_dir, "*.sql", SearchOption.AllDirectories))
+            await File.WriteAllTextAsync(file, (await File.ReadAllTextAsync(file)).Replace(_live.Name, copy.Name));
+        var original = await CatalogReader.ReadTablesAsync(_url, _live.Name, normalizeSameSchemaReferences: true);
+        _url = new NpgsqlConnectionStringBuilder(_url) { SearchPath = copy.Name }.ConnectionString;
+
+        await ConvergesAsync(["Child", "Keep", "Part", "Part_2025", "Part_2026", "Part_2027", "Part_2027_a", "Part_rest", "Spread", "Spread_0"]);
+
+        Assert.Empty(Shadow.SnapshotComparer.Compare(
+            original, await CatalogReader.ReadTablesAsync(_url, copy.Name, normalizeSameSchemaReferences: true)));
+    }
+
+    [SkippableFact]
+    public async Task A_partition_no_file_declares_is_dropped_only_when_that_is_allowed()
     {
         File.Delete(FileOf("Part_2026"));
+
+        var kept = await ApplyAsync();
+        Assert.Contains(kept.Plan!.Messages, m => m.Code == "SCHEMORPH001");
+        Assert.Equal(1L, await RowsAsync());
+
+        await ConvergesAsync(["Part_2026"]);
+        Assert.Equal(0L, await RowsAsync());
+        Assert.Equal(1L, await ScalarAsync<long>("SELECT count(*) FROM pg_constraint WHERE conname = 'FK_Part' AND conparentid = 0 AND conrelid = '\"Child\"'::regclass"));
+    }
+
+    [SkippableTheory]
+    [InlineData("Part_2027", "Part_2027_a")]
+    [InlineData("Child", "Part_2026")]   // a row of Child points into the partition
+    [InlineData("Child", "Part", "Part_2025", "Part_2026", "Part_2027", "Part_2027_a", "Part_rest")]
+    public async Task Partitions_and_what_points_at_them_are_dropped_together(params string[] tables)
+    {
+        await ExecuteAsync("INSERT INTO \"Child\" VALUES (1, '2026-05-01');");
+        foreach (var table in tables) File.Delete(FileOf(table));
+        if (tables.Contains("Part_2027")) Directory.Delete(Path.Combine(_dir, "views"), recursive: true);
+        if (tables.Contains("Part")) Directory.Delete(Path.Combine(_dir, "triggers"), recursive: true);
+
+        var outcome = await ApplyAsync(allowDestructive: true);
+
+        Assert.True(outcome.Success, string.Join("; ", outcome.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        Assert.Empty(await PlannedAsync());
+    }
+
+    [SkippableFact]
+    public async Task A_partition_added_next_to_a_default_one_is_warned_about_and_fails_when_its_rows_are_there()
+    {
         await File.WriteAllTextAsync(FileOf("Part_2028"),
             "CREATE TABLE \"Part_2028\" PARTITION OF \"Part\" FOR VALUES FROM ('2028-01-01') TO ('2029-01-01');");
+        await ExecuteAsync("INSERT INTO \"Part\" VALUES (1, '2028-05-01', 1);");
 
-        var message = await RefusedAsync();
+        var diff = await DiffOperation.RunAsync(_provider, _ledger, _dir, _url, allowDestructive: false);
+        var warning = Assert.Single(diff.Plan!.Messages, m => m.Code == "SCHEMORPH111");
+        Assert.Contains("Part_rest", warning.Text);
+        Assert.Contains("Part_2028", warning.Text);
+        Assert.False((await ApplyAsync()).Success);
 
-        Assert.Contains("\"Part_2026\" (in the database, not declared)", message);
-        Assert.Contains("\"Part_2028\" (declared, not in the database)", message);
+        await ExecuteAsync("DELETE FROM \"Part\" WHERE \"Day\" = '2028-05-01';");
+        await ConvergesAsync(["Part_2028"]);
+        diff = await DiffOperation.RunAsync(_provider, _ledger, _dir, _url, allowDestructive: false);
+        Assert.DoesNotContain(diff.Plan!.Messages, m => m.Code == "SCHEMORPH111");
+    }
+
+    [SkippableTheory]
+    [InlineData("Part_2027", "LIST", "RANGE", "\"Part_2027\": partitioned differently")]
+    [InlineData("Keep", "\n);", "\n) PARTITION BY LIST (\"Id\");", "\"Keep\": partitioned differently")]
+    [InlineData("Part_2025", null, "CREATE TABLE \"Part_2025\" (\"Id\" integer);", "\"Part_2025\": a partition of another table, or of none")]
+    [InlineData("Part_2026", "\"N\" DEFAULT 7", "\"Keep\" DEFAULT 7", null)]
+    public async Task What_takes_a_new_table_is_refused_by_name(string table, string? from, string to, string? named)
+    {
+        if (table == "Part_2027") await File.WriteAllTextAsync(FileOf("Part_2027_a"), "");
+        if (from is null) await File.WriteAllTextAsync(FileOf(table), to);
+        else await EditAsync(table, from, to);
+
+        if (named is null) await ConvergesAsync([table]);
+        else Assert.Contains(named, await RefusedAsync());
     }
 
     [SkippableFact]

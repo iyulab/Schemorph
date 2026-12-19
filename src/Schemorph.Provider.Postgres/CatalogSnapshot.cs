@@ -110,7 +110,16 @@ public sealed record PostgresTable(
     /// expression or NOT NULL differs from the parent's (it can have no column of its own).
     /// </summary>
     public PostgresPartition? PartitionOf { get; init; }
+
+    /// <summary>
+    /// A partition's indexes that belong to one of its parent's. Most are the engine's own; one the partition already had
+    /// when the parent's was built keeps its name, so a file can still declare it.
+    /// </summary>
+    public IReadOnlyList<PostgresAttachedIndex> AttachedIndexes { get; init; } = [];
 }
+
+/// <param name="Of">The index of the table at the top of the tree that it belongs to.</param>
+public sealed record PostgresAttachedIndex(string Name, string Definition, string Of);
 
 /// <param name="Parent">The partitioned table, in the same schema.</param>
 /// <param name="Bound">The bound as the engine renders it: <c>FOR VALUES …</c> or <c>DEFAULT</c>.</param>
