@@ -247,14 +247,153 @@ public sealed class PartitionedTableTests : IAsyncLifetime
 
         await ConvergesAsync(["Part"], online);
 
-        // Part, its four partitions and the one below Part_2027. The partition's own index fits, so it is the one used.
+        // Part, its four partitions and the one below Part_2027. The engine uses the partition's own index where it fits
+        // (it does not look at the direction); the online stage names the index it attaches, and leaves that one alone.
         Assert.Equal(6L, await ScalarAsync<long>("SELECT count(*) FROM pg_partition_tree('\"IX_Keep\"')"));
-        Assert.Equal(1L, await ScalarAsync<long>("SELECT count(*) FROM pg_partition_tree('\"IX_Keep\"') WHERE relid = '\"IX_Own\"'::regclass"));
+        Assert.Equal(online ? 0L : 1L, await ScalarAsync<long>("SELECT count(*) FROM pg_partition_tree('\"IX_Keep\"') WHERE relid = '\"IX_Own\"'::regclass"));
 
         // The parent's index takes it along when it goes; the file still declares it.
         await EditAsync("Part", $"CREATE INDEX \"IX_Keep\" ON \"{_live.Name}\".\"Part\" (\"Keep\");", "");
-        await ConvergesAsync(["Part", "Part_2026"], online);
+        await ConvergesAsync(online ? ["Part"] : ["Part", "Part_2026"], online);
         Assert.Equal(1L, await ScalarAsync<long>("SELECT count(*) FROM pg_class WHERE oid = '\"IX_Own\"'::regclass"));
+    }
+
+    private Task DeclareAsync(string table, string index, string on)
+        => File.AppendAllTextAsync(FileOf(table), $"\nCREATE INDEX \"{index}\" ON \"{_live.Name}\".\"{table}\" ({on});");
+
+    private Task<bool> IsValidAsync(string index) => ScalarAsync<bool>($"SELECT indisvalid FROM pg_index WHERE indexrelid = '\"{index}\"'::regclass");
+
+    /// <summary>The indexes on partitions that no file declares and no index of the parent's holds.</summary>
+    private Task<string> LeftAsync() => ScalarAsync<string>("""
+        SELECT coalesce(string_agg(relname, ',' ORDER BY relname), '') FROM pg_class
+        WHERE relnamespace = current_schema()::regnamespace AND relkind IN ('i', 'I') AND NOT relispartition AND relname LIKE 'Part\_%\_IX\_New\_%'
+        """);
+
+    [SkippableFact]
+    public async Task The_online_stage_builds_a_parents_index_partition_by_partition_and_attaches_them_in_one_transaction()
+    {
+        await DeclareAsync("Part", "IX_New", "\"Keep\"");
+
+        var outcome = await ApplyAsync(online: true);
+
+        Assert.True(outcome.Success, string.Join("; ", outcome.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        var steps = outcome.Plan!.Online;
+        Assert.All(steps, s => Assert.Equal("Part", s.ObjectName));
+        // One per partition that holds rows: the one partitioned again has an index of its own, made with the parent's.
+        Assert.Equal(4, steps.Count(s => s.Sql.StartsWith("CREATE INDEX CONCURRENTLY", StringComparison.Ordinal)));
+        Assert.Equal(5, steps.Count);
+        Assert.StartsWith("BEGIN;\nCREATE INDEX \"IX_New\" ON ONLY \"Part\"", steps[^1].Sql);
+        Assert.True(await IsValidAsync("IX_New"));
+        Assert.Equal("", await LeftAsync());
+        Assert.Empty(await PlannedAsync());
+    }
+
+    private async Task<string> FailsHalfwayAsync()
+    {
+        await ExecuteAsync("INSERT INTO \"Keep\" VALUES (0); INSERT INTO \"Part\" (\"Id\", \"Day\", \"N\", \"Keep\") VALUES (2, '2030-01-01', 1, 0);");
+        await DeclareAsync("Part", "IX_New", "(100 / \"Keep\")");
+
+        var failed = await ApplyAsync(online: true);
+
+        Assert.Equal(ApplyOperation.FailureStage.Online, failed.Stage);
+        Assert.Equal("22012", failed.Engine!.Code);
+        Assert.Equal(0L, await ScalarAsync<long>("SELECT count(*) FROM pg_class WHERE relname = 'IX_New' AND relnamespace = current_schema()::regnamespace"));
+        // What is left is work done on an index that is still to come: the parent's change, not one of each partition.
+        Assert.Equal(["Part"], await PlannedAsync());
+        var left = await LeftAsync();
+        Assert.Equal(4, left.Split(',').Length);
+        return left;
+    }
+
+    [SkippableFact]
+    public async Task An_online_build_that_failed_goes_on_from_the_partitions_that_are_done()
+    {
+        var left = await FailsHalfwayAsync();
+        await ExecuteAsync("DELETE FROM \"Part\" WHERE \"Id\" = 2;");
+
+        var resumed = await ApplyAsync(online: true);
+
+        Assert.True(resumed.Success, string.Join("; ", resumed.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        Assert.Collection(resumed.Plan!.Online,
+            s => Assert.StartsWith("DROP INDEX CONCURRENTLY", s.Sql),
+            s => Assert.StartsWith("CREATE INDEX CONCURRENTLY", s.Sql),
+            s => Assert.StartsWith("BEGIN;", s.Sql));
+        Assert.Contains("Part_rest", resumed.Plan.Online[1].Sql);
+        Assert.True(await IsValidAsync("IX_New"));
+        foreach (var name in left.Split(',')) Assert.True(await IsValidAsync(name));
+        Assert.Empty(await PlannedAsync());
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_a_failed_online_build_left_goes_when_the_index_is_built_in_the_transaction_or_given_up(bool givenUp)
+    {
+        await FailsHalfwayAsync();
+        await ExecuteAsync("DELETE FROM \"Part\" WHERE \"Id\" = 2;");
+        if (givenUp) await EditAsync("Part", $"CREATE INDEX \"IX_New\" ON \"{_live.Name}\".\"Part\" ((100 / \"Keep\"));", "");
+
+        await ConvergesAsync(givenUp ? ["Part_2025", "Part_2026", "Part_2027_a", "Part_rest"] : ["Part"]);
+
+        Assert.Equal("", await LeftAsync());
+    }
+
+    [SkippableFact]
+    public async Task An_index_rebuilt_online_is_there_until_the_new_one_replaces_it()
+    {
+        await DeclareAsync("Part", "IX_New", "\"Keep\"");
+        Assert.True((await ApplyAsync(online: true)).Success);
+        await EditAsync("Part", "\"Part\" (\"Keep\");", "\"Part\" (\"Keep\", \"Id\");");
+
+        var outcome = await ApplyAsync(online: true);
+
+        Assert.True(outcome.Success, string.Join("; ", outcome.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        Assert.DoesNotContain("IX_New", outcome.Plan!.UpdateScript ?? "");
+        Assert.All(outcome.Plan.Online.SkipLast(1), s => Assert.StartsWith("CREATE INDEX CONCURRENTLY", s.Sql));
+        Assert.StartsWith($"BEGIN;\nDROP INDEX \"{_live.Name}\".\"IX_New\";\nCREATE INDEX \"IX_New\" ON ONLY", outcome.Plan.Online[^1].Sql);
+        Assert.Equal("", await LeftAsync());
+        Assert.Empty(await PlannedAsync());
+
+        // And back: the parts of the first definition are gone, so their names are free again.
+        await EditAsync("Part", "\"Part\" (\"Keep\", \"Id\");", "\"Part\" (\"Keep\");");
+        await ConvergesAsync(["Part"], online: true);
+    }
+
+    [SkippableFact]
+    public async Task An_index_a_partition_declares_is_used_where_it_is_the_one_the_parent_wants()
+    {
+        await DeclareAsync("Part_2025", "IX_2025_Keep", "\"Keep\"");
+        await DeclareAsync("Part_2027", "IX_2027_Keep", "\"Keep\"");
+        await ConvergesAsync(["Part_2025", "Part_2027"], online: true);
+        await DeclareAsync("Part", "IX_New", "\"Keep\"");
+
+        var outcome = await ApplyAsync(online: true);
+
+        Assert.True(outcome.Success, string.Join("; ", outcome.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        Assert.Equal(2, outcome.Plan!.Online.Count(s => s.Sql.Contains("CONCURRENTLY")));
+        Assert.Equal(2L, await ScalarAsync<long>(
+            "SELECT count(*) FROM pg_partition_tree('\"IX_New\"') WHERE relid IN ('\"IX_2025_Keep\"'::regclass, '\"IX_2027_Keep\"'::regclass)"));
+        Assert.Empty(await PlannedAsync());
+
+        // Rebuilt, the parent's takes the partitions' along; the files still declare them.
+        await EditAsync("Part", "\"Part\" (\"Keep\");", "\"Part\" (\"Keep\", \"Id\");");
+        await ConvergesAsync(["Part", "Part_2025", "Part_2027"], online: true);
+    }
+
+    [SkippableFact]
+    public async Task A_partition_made_by_the_same_apply_and_one_no_file_declares_get_the_index_too()
+    {
+        File.Delete(FileOf("Part_2025"));
+        await File.WriteAllTextAsync(FileOf("Part_2028"),
+            $"CREATE TABLE \"{_live.Name}\".\"Part_2028\" PARTITION OF \"{_live.Name}\".\"Part\" FOR VALUES FROM ('2028-01-01') TO ('2029-01-01');");
+        await DeclareAsync("Part", "IX_New", "\"Keep\"");
+
+        var outcome = await ApplyAsync(allowDestructive: false, online: true);
+
+        Assert.True(outcome.Success, string.Join("; ", outcome.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        Assert.True(await IsValidAsync("IX_New"));
+        Assert.Equal(7L, await ScalarAsync<long>("SELECT count(*) FROM pg_partition_tree('\"IX_New\"')"));
+        Assert.Equal(["Part_2025"], await PlannedAsync());
     }
 
     [SkippableFact]

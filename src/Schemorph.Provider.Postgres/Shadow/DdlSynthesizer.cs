@@ -61,7 +61,7 @@ internal static class DdlSynthesizer
     /// <list type="bullet">
     /// <item>an index the plan builds (or rebuilds) is built <c>CONCURRENTLY</c>; a rebuilt one is dropped
     /// <c>CONCURRENTLY</c> right before its build, so the table is never held under the strong lock the plain
-    /// forms take;</item>
+    /// forms take. A partitioned table's is built partition by partition (<see cref="PartitionedIndexBuild"/>);</item>
     /// <item>a CHECK or FOREIGN KEY the plan adds is added <c>NOT VALID</c> (a metadata-only change) and
     /// validated by an online statement, which scans under a weaker lock;</item>
     /// <item>a validation the live database still owes (<c>NOT VALID</c>, never validated) is an online
@@ -76,6 +76,9 @@ internal static class DdlSynthesizer
     public static IReadOnlyList<Statement> Synthesize(
         string targetSchema, IReadOnlyList<PostgresTable> desired, IReadOnlyList<PostgresTable> live, bool online = false)
     {
+        var partitionedIndexes = new PartitionedIndexBuild(desired, live);
+        (desired, live) = (partitionedIndexes.Desired, partitionedIndexes.Live);
+
         var constraintDrops = new List<Statement>();
         var detaches = new List<Statement>();
         var attaches = new List<Statement>();
@@ -139,7 +142,23 @@ internal static class DdlSynthesizer
             }
             SynthesizeConstraints(qualified, want, have, constraintDrops, constraintAdds, foreignKeyAdds, onlineValidations);
             SynthesizeIndexes(
-                targetSchema, want with { Indexes = PartitionTree.OwnIndexes(desiredTree, liveTree, want, have) }, have, indexDrops, indexCreates, onlineIndexes, referencedByAddedKeys);
+                targetSchema, want with { Indexes = PartitionTree.OwnIndexes(desiredTree, liveTree, want, have) }, have, indexDrops, indexCreates, onlineIndexes,
+                (index, replaces) => OnlineBuild(want, index, replaces),
+                index => partitionedIndexes.DropStarted(targetSchema, desiredTree, want, index));
+        }
+
+        // What builds an index after the commit, the drop of the one it replaces included; null when it has to be built
+        // inside the transaction: a unique index a foreign key added by the same plan points at, or a definition that is
+        // not in the shape pg_get_indexdef produces (nothing is guessed - an unrecognised text stays exactly where it was).
+        IReadOnlyList<Statement>? OnlineBuild(PostgresTable table, PostgresIndex index, bool replaces)
+        {
+            if (index.Definition.StartsWith(CreateUnique, StringComparison.Ordinal) && referencedByAddedKeys.Contains(table.Name)) return null;
+            if (table.PartitionKey is not null)
+                return partitionedIndexes.Build(targetSchema, desiredTree, liveTree, table, index, replaces);
+            if (OnlineCreate(table, index) is not { } create) return null;
+            return replaces
+                ? [new Statement(table.Name, $"DROP INDEX CONCURRENTLY {Qualified(targetSchema, index.Name)};", Online: true), create]
+                : [create];
         }
 
         // A partition whose parent stays is detached and then dropped: a foreign key that points at the parent has a part
@@ -537,96 +556,64 @@ internal static class DdlSynthesizer
     private static void SynthesizeIndexes(
         string targetSchema, PostgresTable want, PostgresTable have,
         List<Statement> drops, List<Statement> creates,
-        List<Statement>? onlineIndexes, IReadOnlySet<string> referencedByAddedKeys)
+        List<Statement>? onlineIndexes, Func<PostgresIndex, bool, IReadOnlyList<Statement>?> onlineBuild,
+        Func<PostgresIndex, IEnumerable<Statement>> dropStarted)
     {
         var haveByName = have.Indexes.ToDictionary(i => i.Name, StringComparer.Ordinal);
         var wantByName = want.Indexes.ToDictionary(i => i.Name, StringComparer.Ordinal);
 
-        // An index the online stage rebuilds is dropped there too, right before its build; every other
-        // drop stays where it was.
-        bool BuiltOnline(PostgresIndex index)
-            => onlineIndexes is not null && OnlineCreate(want, index, referencedByAddedKeys.Contains(want.Name)) is not null;
+        // Dropping and building both happen after the commit, so no strong lock is taken on the table and a failed apply
+        // of the first stages leaves the old index untouched.
+        var builtOnline = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var index in want.Indexes)
+        {
+            var replaces = haveByName.TryGetValue(index.Name, out var existing);
+            if (existing == index) continue;
+
+            if (onlineIndexes is not null && onlineBuild(index, replaces) is { } build)
+            {
+                onlineIndexes.AddRange(build);
+                builtOnline.Add(index.Name);
+            }
+            else
+            {
+                drops.AddRange(dropStarted(index));
+                creates.Add(CreateIndex(want, index));
+            }
+        }
 
         foreach (var index in have.Indexes)
         {
             // An invalid index (a failed concurrent build) is rebuilt: the engine ignores it, so
             // keeping it would leave the declared index missing while the schema reads as in sync.
-            var replaced = wantByName.TryGetValue(index.Name, out var target)
-                && (target.Definition != index.Definition || !index.IsValid);
-            if (replaced && BuiltOnline(target!)) continue;
-            if (replaced || !wantByName.ContainsKey(index.Name))
-            {
-                drops.Add(new Statement(want.Name,
-                    $"DROP INDEX {Qualified(targetSchema, index.Name)};"));
-            }
-        }
-
-        foreach (var index in want.Indexes)
-        {
-            var unchanged = haveByName.TryGetValue(index.Name, out var existing)
-                && existing.Definition == index.Definition && existing.IsValid;
-            if (unchanged) continue;
-
-            if (onlineIndexes is not null
-                && OnlineCreate(want, index, referencedByAddedKeys.Contains(want.Name)) is { } build)
-            {
-                if (existing is not null)
-                {
-                    // Dropping and building both happen after the commit, so no strong lock is taken on
-                    // the table and a failed apply of the first stages leaves the old index untouched.
-                    onlineIndexes.Add(new Statement(want.Name,
-                        $"DROP INDEX CONCURRENTLY {Qualified(targetSchema, index.Name)};", Online: true));
-                }
-                onlineIndexes.Add(build);
-            }
-            else
-            {
-                creates.Add(CreateIndex(want, index));
-            }
+            if (wantByName.GetValueOrDefault(index.Name) == index || builtOnline.Contains(index.Name)) continue;
+            drops.Add(new Statement(want.Name, $"DROP INDEX {Qualified(targetSchema, index.Name)};"));
         }
     }
 
-    /// <summary>
-    /// The concurrent form of an index's <c>CREATE INDEX</c>, or null when it has to be built inside the
-    /// transaction: an index of a partitioned table (the engine has no concurrent form), a unique index a foreign key added by the same plan points at, or a definition that is
-    /// not in the shape <c>pg_get_indexdef</c> produces (nothing is guessed - an unrecognised text stays
-    /// exactly where it was).
-    /// </summary>
-    private static Statement? OnlineCreate(PostgresTable table, PostgresIndex index, bool referencedByAddedKey)
+    private const string CreateUnique = "CREATE UNIQUE INDEX ";
+
+    /// <summary>The concurrent form of an index's <c>CREATE INDEX</c>; null for a text that is not one.</summary>
+    private static Statement? OnlineCreate(PostgresTable table, PostgresIndex index)
     {
-        if (table.PartitionKey is not null) return null;
         var definition = index.Definition.TrimEnd(';', ' ', '\r', '\n');
-        const string unique = "CREATE UNIQUE INDEX ";
-        const string plain = "CREATE INDEX ";
-        string concurrent;
-        bool isUnique;
-        if (definition.StartsWith(unique, StringComparison.Ordinal))
+        foreach (var create in (string[])[CreateUnique, "CREATE INDEX "])
         {
-            concurrent = "CREATE UNIQUE INDEX CONCURRENTLY " + definition[unique.Length..];
-            isUnique = true;
+            if (definition.StartsWith(create, StringComparison.Ordinal))
+                return new Statement(table.Name, $"{create}CONCURRENTLY {definition[create.Length..]};", Online: true);
         }
-        else if (definition.StartsWith(plain, StringComparison.Ordinal))
-        {
-            concurrent = "CREATE INDEX CONCURRENTLY " + definition[plain.Length..];
-            isUnique = false;
-        }
-        else
-        {
-            return null;
-        }
-        if (isUnique && referencedByAddedKey) return null;
-        return new Statement(table.Name, concurrent + ";", Online: true);
+        return null;
     }
 
     // The definition is the engine's own CREATE INDEX with the schema removed
     // from its ON clause, so it lands in the target schema by the search_path
     // the executor sets — the same contract the constraint definitions run under.
     private static Statement CreateIndex(PostgresTable table, PostgresIndex index)
-        => new(table.Name, $"{index.Definition.TrimEnd(';', ' ', '\r', '\n')};") { Holds = InPlace(table, Held.Index) };
+        => new(table.Name, $"{index.Definition.TrimEnd(';', ' ', '\r', '\n')};") { Holds = Held.Index };
 
-    /// <summary>The mark on a partitioned table, whose indexes and foreign keys have no online form.</summary>
+    /// <summary>The mark on a partitioned table, whose foreign keys have no online form.</summary>
     private static HeldWork? InPlace(PostgresTable table, HeldWork? held)
-        => table.PartitionKey is not null && (held == Held.Index || held == Held.ForeignKeyScan) ? held with { Online = false } : held;
+        => table.PartitionKey is not null && held == Held.ForeignKeyScan ? held with { Online = false } : held;
 
     private static void AddConstraint(
         PostgresTable table, string qualified, PostgresConstraint constraint,
@@ -675,6 +662,6 @@ internal static class DdlSynthesizer
         return sql.Append(')').Append(partitionBy).Append(';').ToString();
     }
 
-    private static string Qualified(string schema, string table)
+    internal static string Qualified(string schema, string table)
         => $"{DesiredStateRenderer.Quote(schema)}.{DesiredStateRenderer.Quote(table)}";
 }

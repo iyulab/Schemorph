@@ -219,9 +219,9 @@ for what it moves, what it leaves when a statement fails, and why re-running con
 The declared index never carries the keyword: how an index is built is a property of the
 apply, not of the state.
 
-What the option does not cover: **a partitioned table's indexes and
-foreign keys** (the engine has neither a concurrent nor a `NOT VALID` form for them; they are
-built in the transaction, and `SCHEMORPH110` says which lock they hold), **PRIMARY KEY,
+What the option does not cover: **a partitioned table's foreign keys** (before PostgreSQL 18
+the engine has no `NOT VALID` form for them; they are added in the transaction on every
+version, and `SCHEMORPH110` says which lock they hold), **PRIMARY KEY,
 UNIQUE and EXCLUDE constraints** (no `NOT VALID` form, so they are added in the
 transaction as before), and **SQL Server**, whose online options are a separate decision
 (the option is refused there with `not_implemented`). A migration that needs an index the
@@ -257,7 +257,13 @@ database or in a migration, and bring the files in line.
   of its own.
 - An index of a partition's own that fits an index of its parent is taken over by the parent's
   when that one is built later: the file still matches. The engine does not compare the sort
-  direction when it decides that an index fits.
+  direction when it decides that an index fits. With `--online` only an index with the same
+  definition is taken over.
+- An index `--online` builds for a partitioned table has parts named
+  `<partition>_<index>_<hash>`, cut to the engine's 63 bytes. The names belong to no file, like
+  the ones the engine gives.
+- A partition no file declares, whose drop is held back, gets its part of a new parent index as
+  well, though the plan lists only the declared partitions.
 - Table inheritance that is not partitioning (`INHERITS`) is refused as well, in a file and in
   the target schema: `not_implemented`, naming the file or the tables.
 

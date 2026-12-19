@@ -16,6 +16,14 @@ internal sealed class PartitionTree(IReadOnlyList<PostgresTable> tables)
         for (var at = ParentOf(table); at is not null; at = ParentOf(at)) yield return at;
     }
 
+    /// <summary>The partitions of <paramref name="table"/> itself.</summary>
+    public IEnumerable<PostgresTable> Children(PostgresTable table)
+        => tables.Where(t => t.PartitionOf?.Parent == table.Name).OrderBy(t => t.Name, StringComparer.Ordinal);
+
+    /// <summary>The partitions of <paramref name="table"/>, and theirs.</summary>
+    public IEnumerable<PostgresTable> Below(PostgresTable table)
+        => Children(table).SelectMany(t => Below(t).Prepend(t));
+
     public int Depth(PostgresTable table) => Above(table).Count();
 
     /// <summary>The table that has the columns: the top of the tree, or the table itself when it is no partition.</summary>

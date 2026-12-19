@@ -20,6 +20,10 @@ internal static class SnapshotComparer
     public static IReadOnlyList<RawChange> Compare(
         IReadOnlyList<PostgresTable> desired, IReadOnlyList<PostgresTable> live)
     {
+        // What an online build left on the partitions of an index that is still to come is not a difference of theirs.
+        var started = new PartitionedIndexBuild(desired, live);
+        (desired, live) = (started.Desired, started.Live);
+
         var changes = new List<RawChange>();
         var liveByName = live.ToDictionary(t => t.Name, StringComparer.Ordinal);
         var (tree, liveTree) = (new PartitionTree(desired), new PartitionTree(live));

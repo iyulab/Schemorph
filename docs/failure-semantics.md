@@ -167,7 +167,10 @@ exist:
 
 - an index the plan builds or rebuilds is built `CREATE INDEX CONCURRENTLY` (a rebuilt one is dropped
   `DROP INDEX CONCURRENTLY` right before), so the table is not held under the strong lock the plain
-  forms take;
+  forms take. A partitioned table's index, for which the engine has no concurrent form, is built
+  `CONCURRENTLY` on each partition first; one short transaction then makes the parent's index and attaches
+  them. It reads no rows, but it waits for, and for that moment holds off, writers of the table - and readers
+  too when it replaces an index;
 - a CHECK or FOREIGN KEY the plan adds is added `NOT VALID` inside the transaction - enforced for new
   rows at once, a change that touches no existing row - and validated afterwards by `VALIDATE CONSTRAINT`,
   which scans under a weaker lock. A constraint left `NOT VALID` by an earlier run is validated the same way.
@@ -178,7 +181,7 @@ the same plan points at (the key needs it to exist when it is added), and the dr
 state no longer declares.
 
 **The stage is not atomic, and says so.** Each statement runs on a connection of its own, outside any
-transaction, and commits by itself. The plan lists them in `online[]` ([plan format 1.12](plan-format.md)),
+transaction, and commits by itself (the transaction that attaches a partitioned table's indexes is one step). The plan lists them in `online[]` ([plan format 1.12](plan-format.md)),
 after the transactional script, and the review document renders them as the last stage, marked "NOT atomic".
 `planHash` covers them: a plan reviewed without `--online` does not open an apply given it, and the other way
 round.
@@ -191,13 +194,15 @@ apply converges:
 | A statement that failed | What it leaves | The next plan |
 |---|---|---|
 | `CREATE INDEX CONCURRENTLY` (duplicate data under a unique index, an interrupted build) | an **invalid** index of the declared definition | drops it and builds it again, concurrently |
+| the same on one partition of a partitioned table | the indexes of the partitions before it, and the invalid one; the parent has no index yet, or still the old one | keeps the finished ones, builds that one again and goes on |
 | `VALIDATE CONSTRAINT` (rows that violate it) | the constraint, `NOT VALID` | the validation alone |
 | `DROP INDEX CONCURRENTLY`, before a rebuild | no index | builds it |
 | a lock another session holds, with `--lock-timeout` | nothing of that statement | the statement again |
 
 Two things about this stage are different from the three above and worth knowing before using it:
 
-- **An index that is rebuilt is missing between its drop and the end of its build**, and stays missing if the
+- **An index that is rebuilt is missing between its drop and the end of its build** (not on a partitioned
+  table, where the old one stays until the new one is complete), and stays missing if the
   build fails (the failed build leaves an invalid one, which the engine does not use). The stage trades the
   strong lock for that window; if the window matters, build the replacement under a new name first and drop the
   old one in a later apply.

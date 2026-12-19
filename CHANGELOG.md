@@ -5,6 +5,16 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Added
+
+- **PostgreSQL: `apply --online` builds a partitioned table's index without holding off its writers.** The index of
+  each partition is built `CONCURRENTLY`, and one short transaction makes the parent's and attaches them; an index
+  that is replaced stays until then. A build that fails is picked up by the next run where it stopped. Until now such
+  an index was built in the apply's transaction, under a lock writers wait for. One entry of the plan's `online[]` can
+  now hold that transaction — several statements; see [plan-format.md](docs/plan-format.md).
+
 ## 0.31.0 — 2026-12-19
 
 ### Added

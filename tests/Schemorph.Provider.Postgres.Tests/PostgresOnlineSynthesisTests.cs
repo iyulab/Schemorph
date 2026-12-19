@@ -312,4 +312,47 @@ public class PostgresOnlineSynthesisTests
     [InlineData("""CHECK ((a > 0))""", null)]
     public void The_referenced_table_is_read_from_the_engines_text(string definition, string? expected)
         => Assert.Equal(expected, DdlSynthesizer.ReferencedTable(definition));
+
+    // ---- a partitioned table's index
+
+    private static PostgresTable Partition(string name, string of, string? key = null, params PostgresIndex[] indexes)
+        => new("s", name, [], [], indexes) { PartitionOf = new(of, "FOR VALUES IN (1)"), PartitionKey = key };
+
+    [Fact]
+    public void A_partitioned_tables_unique_index_is_built_on_each_partition_and_then_attached()
+    {
+        var doc = Table() with { PartitionKey = "LIST (\"Qty\")" };
+        PostgresTable[] partitions = [Partition("a", "Doc", "LIST (\"Id\")"), Partition("a1", "a")];
+        var index = new PostgresIndex("UX_Doc_Name", QuotedUnique);
+        var (a, a1) = (PartitionedIndexBuild.NameOn("a", index), PartitionedIndexBuild.NameOn("a1", index));
+
+        var statements = Online([doc with { Indexes = [index] }, .. partitions], [doc, .. partitions]);
+
+        Assert.Empty(Transactional(statements));
+        Assert.Equal(
+            [
+                $"CREATE UNIQUE INDEX CONCURRENTLY \"{a1}\" ON \"a1\" USING btree (\"Name\");",
+                $"""
+                BEGIN;
+                CREATE UNIQUE INDEX "UX_Doc_Name" ON ONLY "Doc" USING btree ("Name");
+                CREATE UNIQUE INDEX "{a}" ON ONLY "a" USING btree ("Name");
+                ALTER INDEX "s"."UX_Doc_Name" ATTACH PARTITION "s"."{a}";
+                ALTER INDEX "s"."{a}" ATTACH PARTITION "s"."{a1}";
+                COMMIT;
+                """.ReplaceLineEndings("\n"),
+            ], OnlineOnly(statements));
+    }
+
+    [Fact]
+    public void The_name_of_a_partitions_part_fits_the_engines_limit_and_changes_with_the_definition()
+    {
+        var index = new PostgresIndex(new string('나', 21), Quoted);
+
+        var name = PartitionedIndexBuild.NameOn(new string('가', 20) + "x", index);
+
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(name), 50, 63);
+        Assert.Equal(name, PartitionedIndexBuild.NameOn(new string('가', 20) + "x", index));
+        Assert.NotEqual(name, PartitionedIndexBuild.NameOn(new string('가', 20) + "x", index with { Definition = QuotedUnique }));
+        Assert.NotEqual(name, PartitionedIndexBuild.NameOn(new string('가', 20) + "y", index));
+    }
 }

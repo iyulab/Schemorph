@@ -955,7 +955,9 @@ public sealed class PostgresProvider : IDatabaseProvider
         // A change kept without its destructive part keeps only the columns it
         // would drop: the desired table gains them back, so no DROP COLUMN is
         // synthesized and everything else about the table still is.
+        // A partition whose drop is excluded stays on both sides: what its parent gets has to reach it too.
         var maskedDesired = desired
+            .Concat(live.Where(t => t.PartitionOf is not null && excludedNames.Contains(t.Name) && !desired.Any(d => d.Name == t.Name)))
             .Where(t => !(excludedNames.Contains(t.Name) && !liveByName.ContainsKey(t.Name)))
             .Select(t => excludedNames.Contains(t.Name) ? liveByName[t.Name]
                 : keepColumnsOf.Contains(t.Name) ? WithUndeclaredColumnsKept(t, liveByName[t.Name])
