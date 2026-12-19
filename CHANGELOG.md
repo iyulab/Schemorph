@@ -5,6 +5,13 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Fixed
+
+- **PostgreSQL: tables that reference each other can be dropped together.** They were dropped in name order, so when a
+  table went before one whose foreign key points at it the whole apply failed with `2BP01` and rolled back.
+
 ## 0.30.0 — 2026-12-19
 
 ### Added

@@ -81,7 +81,6 @@ internal static class DdlSynthesizer
         var constraintAdds = new List<Statement>();
         var indexCreates = new List<Statement>();
         var foreignKeyAdds = new List<Statement>();
-        var tableDrops = new List<Statement>();
         // Null when the stage is not requested: the helpers below take "no online list" to mean
         // "do what you always did", which is what keeps the default path byte-for-byte unchanged.
         var onlineIndexes = online ? new List<Statement>() : null;
@@ -116,14 +115,7 @@ internal static class DdlSynthesizer
             SynthesizeIndexes(targetSchema, want, have, indexDrops, indexCreates, onlineIndexes, referencedByAddedKeys);
         }
 
-        foreach (var have in live)
-        {
-            if (!desiredNames.Contains(have.Name))
-            {
-                tableDrops.Add(new Statement(
-                    have.Name, $"DROP TABLE {Qualified(targetSchema, have.Name)};"));
-            }
-        }
+        var tableDrops = DropTables(targetSchema, live.Where(t => !desiredNames.Contains(t.Name)).ToList());
 
         return Classify(
         [
@@ -140,6 +132,38 @@ internal static class DdlSynthesizer
             .. (IEnumerable<Statement>?)onlineIndexes ?? [],
             .. (IEnumerable<Statement>?)onlineValidations ?? [],
         ], liveByName.Keys.ToHashSet(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The drops, each table after the ones whose foreign keys point at it. Where keys run in a circle no order works,
+    /// so the keys among the tables left are dropped first.
+    /// </summary>
+    private static IReadOnlyList<Statement> DropTables(string targetSchema, IReadOnlyList<PostgresTable> dropped)
+    {
+        var statements = new List<Statement>();
+        var left = dropped.ToList();
+        var keysDropped = false;
+
+        bool PointsAt(PostgresTable from, PostgresTable to)
+            => !keysDropped && from != to
+                && from.Constraints.Any(c => IsForeignKey(c) && ReferencedTable(c.Definition) == to.Name);
+
+        while (left.Count > 0)
+        {
+            var next = left.FirstOrDefault(table => !left.Any(other => PointsAt(other, table)));
+            if (next is null)
+            {
+                statements.AddRange(left.SelectMany(table => table.Constraints
+                    .Where(c => IsForeignKey(c) && left.Any(other => ReferencedTable(c.Definition) == other.Name))
+                    .Select(c => new Statement(table.Name,
+                        $"ALTER TABLE {Qualified(targetSchema, table.Name)} DROP CONSTRAINT {DesiredStateRenderer.Quote(c.Name)};"))));
+                keysDropped = true;
+                continue;
+            }
+            left.Remove(next);
+            statements.Add(new Statement(next.Name, $"DROP TABLE {Qualified(targetSchema, next.Name)};"));
+        }
+        return statements;
     }
 
     /// <summary>
