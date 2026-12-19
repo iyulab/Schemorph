@@ -15,6 +15,10 @@ change **additively**: consumers must ignore properties they do not know.
   an index was built in the apply's transaction, under a lock writers wait for. One entry of the plan's `online[]` can
   now hold that transaction — several statements; see [plan-format.md](docs/plan-format.md).
 
+### Changed
+
+- Dependencies: DacFx 170.6.60, Npgsql 10.0.4 and ModelContextProtocol 2.5.0.
+
 ## 0.31.0 — 2026-12-19
 
 ### Added
