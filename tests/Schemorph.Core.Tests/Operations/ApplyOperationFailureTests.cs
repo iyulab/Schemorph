@@ -56,6 +56,26 @@ public sealed class ApplyOperationFailureTests
     }
 
     [Fact]
+    public async Task A_ledger_that_cannot_be_created_never_hides_why_the_apply_stopped()
+    {
+        var refusal = new RawMessage("Error", "SQL0", "the target could not be read");
+
+        var outcome = await RunAsync(new ApplyResult(false, [], [], [refusal]));
+        Assert.Equal((false, ApplyOperation.FailureStage.Publish), (outcome.Success, outcome.Stage));
+        Assert.Equal(refusal, Assert.Single(outcome.Errors));
+
+        // With nothing else to report, it is the failure.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(Published()));
+
+        static Task<ApplyOperation.Outcome> RunAsync(ApplyResult result)
+        {
+            var ledger = new FakeLedger { InitializeThrows = true };
+            var provider = new FakeProvider { Ledger = ledger, DesiredState = new FakeDesiredState(), Programmables = new([], []), ApplyOutcome = result };
+            return ApplyOperation.RunAsync(provider, ledger, new ApplyOperation.Request("schema", Conn));
+        }
+    }
+
+    [Fact]
     public async Task Redefine_failure_is_recorded_in_the_ledger_as_a_failure_row()
     {
         var ledger = new FakeLedger();

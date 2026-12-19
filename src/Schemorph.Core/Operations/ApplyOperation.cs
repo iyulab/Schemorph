@@ -328,7 +328,15 @@ public static class ApplyOperation
         // a not-yet-existing schema hit before this call's own
         // BeginApplySessionAsync started bootstrapping the schema itself
         // (final-review Critical fix).
-        await ledger.EnsureInitializedAsync(request.ConnectionString, session: null, cancellationToken);
+        try
+        {
+            await ledger.EnsureInitializedAsync(request.ConnectionString, session: null, cancellationToken);
+        }
+        catch (Exception) when (!result.Success && !cancellationToken.IsCancellationRequested)
+        {
+            // A login that may not read the target often may not create the ledger either. The failure row is
+            // lost then; the reason the apply stopped must not be.
+        }
 
         // Classification skip warnings surface once per operation, ahead of the
         // provider's own messages (they used to ride the comparison session).

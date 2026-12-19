@@ -143,6 +143,51 @@ public sealed class RestrictedComparisonIntegrationTests : IDisposable
         Assert.Single(complete.Plan!.Actions);
     }
 
+    /// <summary>
+    /// The other half of the guardrail above: `apply` does not run what it could not compare. Two logins, because
+    /// the failure is also recorded: one may write the ledger and leaves a row, the other may not even create it —
+    /// and must still be told why the apply stopped.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(ObjectDenied)]
+    [InlineData(Reader)]
+    public async Task An_incomplete_comparison_stops_the_apply_and_says_why(string login)
+    {
+        Skip.If(_db.Scalar<int>("SELECT CAST(SERVERPROPERTY('IsIntegratedSecurityOnly') AS INT)") != 0,
+            "The server accepts Windows authentication only; restricted SQL logins cannot be created.");
+
+        _db.Execute("CREATE TABLE dbo.Sales (Id INT NOT NULL PRIMARY KEY, Amount DECIMAL(18,2) NOT NULL)");
+        Write("tables/dbo.Sales.sql",
+            "CREATE TABLE dbo.Sales (Id INT NOT NULL PRIMARY KEY, Amount DECIMAL(19,4) NOT NULL);\nGO\n");
+
+        var ledger = new SqlServerLedgerStore();
+        var mayRecord = login == ObjectDenied;
+        CreateLogin(login);
+        _db.Execute($"ALTER ROLE db_datareader ADD MEMBER [{login}]");
+        if (mayRecord)
+        {
+            await ledger.EnsureInitializedAsync(_db.Url);
+            _db.Execute($"ALTER ROLE db_datawriter ADD MEMBER [{login}]");
+            _db.Execute($"GRANT VIEW DEFINITION TO [{login}]");
+            _db.Execute($"DENY VIEW DEFINITION ON OBJECT::dbo.Sales TO [{login}]");
+        }
+        else
+        {
+            _db.Execute($"DENY VIEW DEFINITION TO [{login}]");
+        }
+
+        var outcome = await ApplyOperation.RunAsync(
+            new SqlServerProvider(), ledger, new ApplyOperation.Request(_dir, UrlFor(login)));
+
+        Assert.False(outcome.Success);
+        Assert.Equal(("apply_failed", null), ApplyOperation.ErrorFor(outcome.Stage));
+        Assert.Contains(outcome.Errors, m => m.Code == "SCHEMORPH008");
+        Assert.Equal(2, _db.Scalar<int>(
+            "SELECT CAST(scale AS INT) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.Sales') AND name = 'Amount'"));
+        var recorded = await ledger.ReadAsync(_db.Url, "declarative");
+        Assert.Equal(mayRecord ? [false] : [], recorded.Select(e => e.Succeeded));
+    }
+
     private void Write(string relativePath, string content)
     {
         var path = Path.Combine(_dir, relativePath.Replace('/', Path.DirectorySeparatorChar));

@@ -5,6 +5,14 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Fixed
+
+- **`apply` says why it stopped when the login may not create the history table either.** A login that cannot read the
+  target completely was answered `CREATE TABLE permission denied` — the failure row it could not write — instead of the
+  comparison's own reason (`SCHEMORPH008`).
+
 ## 0.29.0 — 2026-12-19
 
 ### Fixed

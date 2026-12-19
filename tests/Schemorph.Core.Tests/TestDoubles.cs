@@ -1,4 +1,4 @@
-﻿using Schemorph.Core.Ledger;
+using Schemorph.Core.Ledger;
 using Schemorph.Core.Providers;
 
 namespace Schemorph.Core.Tests;
@@ -169,12 +169,16 @@ internal sealed class FakeLedger : ILedgerStore
     /// <summary>Simulates a ledger that cannot be written to (e.g. connection loss).</summary>
     public bool AppendThrows { get; set; }
 
+    /// <summary>Simulates a login that may not create the ledger table.</summary>
+    public bool InitializeThrows { get; set; }
+
     public List<IApplySession?> EnsureInitializedSessionsSeen { get; } = new();
     public List<IApplySession?> AppendSessionsSeen { get; } = new();
 
     public Task EnsureInitializedAsync(string connectionString, IApplySession? session = null, CancellationToken ct = default)
     {
         EnsureInitializedSessionsSeen.Add(session);
+        if (InitializeThrows) throw new InvalidOperationException("CREATE TABLE permission denied");
         return Task.CompletedTask;
     }
 
