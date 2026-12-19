@@ -154,8 +154,7 @@ internal sealed class ShadowSchema : IAsyncDisposable
             try
             {
                 var sql = ViewRedefinePlanner.RetargetRoutineForShadow(function.ApplyScript, sourceSchema, Name, inShadow);
-                await using var create = new NpgsqlCommand(sql, connection, transaction);
-                await create.ExecuteNonQueryAsync(cancellationToken);
+                await PostgresScript.ExecuteAsync(sql, connection, transaction, cancellationToken);
                 await transaction.ReleaseAsync("schemorph_routine", cancellationToken);
             }
             catch (PostgresException)

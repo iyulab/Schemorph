@@ -218,8 +218,7 @@ internal static class ViewRedefinePlanner
                     : RetargetRoutineForShadow(obj.ApplyScript, sourceSchema, shadowSchema, routinesInShadow);
                 try
                 {
-                    await using var create = new NpgsqlCommand(sql, shadowConnection);
-                    await create.ExecuteNonQueryAsync(cancellationToken);
+                    await PostgresScript.ExecuteAsync(sql, shadowConnection, null, cancellationToken);
                 }
                 catch (PostgresException)
                 {

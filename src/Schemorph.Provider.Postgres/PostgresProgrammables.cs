@@ -44,7 +44,7 @@ internal static class PostgresProgrammables
     {
         var messages = new List<RawMessage>();
         var parsedObjects = new List<(string ObjectName, string ObjectType, string Path, string Text,
-            string ApplyScript, IReadOnlyList<string> Referenced)>();
+            string ApplyScript, IReadOnlyList<string> Referenced, List<string> Called)>();
 
         foreach (var file in files)
         {
@@ -87,7 +87,8 @@ internal static class PostgresProgrammables
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
-            parsedObjects.Add((name, objectType, file.Path, file.Text, deparsed.Value, referenced));
+            parsedObjects.Add((name, objectType, file.Path, file.Text, deparsed.Value, referenced,
+                CollectCalledNames(stmt).Distinct(StringComparer.Ordinal).ToList()));
         }
 
         // A name several routine files declare is several overloads: each file's object is then named by its
@@ -124,9 +125,14 @@ internal static class PostgresProgrammables
         }
 
         var names = parsedObjects.Select(o => o.ObjectName).ToHashSet(StringComparer.Ordinal);
+        var routinesByName = parsedObjects.Where(o => IsRoutine(o.ObjectType))
+            .GroupBy(o => RoutineName(o.Text) ?? o.ObjectName, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Select(o => o.ObjectName).ToList(), StringComparer.Ordinal);
+        var dependencies = WithCalls(
+            parsedObjects.Select(o => (o.ObjectName, (IReadOnlyList<string>)o.Referenced, (IReadOnlyList<string>)o.Called)).ToList(), routinesByName);
         var objects = parsedObjects.Select(o => new ProgrammableObjectInfo(
             o.ObjectName, o.ObjectType, o.Path, o.Text, o.ApplyScript,
-            DependsOn: o.Referenced.Where(names.Contains)
+            DependsOn: dependencies[o.ObjectName].Where(names.Contains)
                 .OrderBy(n => n, StringComparer.Ordinal).ToList(),
             DependsOnTables: o.Referenced.Where(n => !names.Contains(n))
                 .OrderBy(n => n, StringComparer.Ordinal).ToList(),
@@ -286,29 +292,53 @@ internal static class PostgresProgrammables
     /// object's own file next changes, not an incorrect apply.
     /// </summary>
     private static IEnumerable<string> CollectRangeVarNames(IMessage message)
-    {
-        if (message.Descriptor.Name == "RangeVar")
-        {
-            var relname = ((RangeVar)message).Relname;
-            if (!string.IsNullOrEmpty(relname)) yield return relname;
-        }
+        => Walk(message).OfType<RangeVar>().Select(r => r.Relname).Where(n => !string.IsNullOrEmpty(n));
 
+    /// <summary>
+    /// The bare name of every routine this statement calls where the engine resolves it: creating a view, a trigger or a
+    /// <c>BEGIN ATOMIC</c> body fails when the routine is not there yet.
+    /// </summary>
+    private static IEnumerable<string> CollectCalledNames(IMessage message)
+        => Walk(message)
+            .Select(m => m switch
+            {
+                FuncCall call => LastPart(call.Funcname),
+                CreateTrigStmt trigger => LastPart(trigger.Funcname),
+                _ => null,
+            })
+            .OfType<string>();
+
+    private static IEnumerable<IMessage> Walk(IMessage message)
+    {
+        yield return message;
         foreach (var field in message.Descriptor.Fields.InDeclarationOrder())
         {
             if (field.FieldType != FieldType.Message) continue;
             var value = field.Accessor.GetValue(message);
-
-            if (field.IsRepeated)
-            {
-                foreach (var item in ((System.Collections.IEnumerable)value).OfType<IMessage>())
-                {
-                    foreach (var name in CollectRangeVarNames(item)) yield return name;
-                }
-            }
-            else if (value is IMessage child)
-            {
-                foreach (var name in CollectRangeVarNames(child)) yield return name;
-            }
+            var children = field.IsRepeated
+                ? ((System.Collections.IEnumerable)value).OfType<IMessage>()
+                : value is IMessage child ? [child] : [];
+            foreach (var below in children.SelectMany(Walk)) yield return below;
         }
+    }
+
+    /// <summary>
+    /// The routines each object calls, added to what it reads. A call names a routine without its argument types, so it
+    /// points at every overload; an edge that would close a circle is such an overload the object does not call (the
+    /// engine could not have created the circle either) and is left out.
+    /// </summary>
+    private static Dictionary<string, HashSet<string>> WithCalls(
+        IReadOnlyList<(string Name, IReadOnlyList<string> Reads, IReadOnlyList<string> Calls)> objects,
+        IReadOnlyDictionary<string, List<string>> routinesByName)
+    {
+        var edges = objects.ToDictionary(o => o.Name, o => o.Reads.ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
+
+        bool Reaches(string from, string to, HashSet<string> seen)
+            => from == to || seen.Add(from) && edges[from].Any(next => edges.ContainsKey(next) && Reaches(next, to, seen));
+
+        foreach (var (name, _, calls) in objects)
+            foreach (var routine in calls.SelectMany(c => routinesByName.GetValueOrDefault(c) ?? []))
+                if (!Reaches(routine, name, [])) edges[name].Add(routine);
+        return edges;
     }
 }

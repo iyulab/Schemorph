@@ -39,10 +39,7 @@ internal static class PostgresScriptExecutor
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
-        await using (var command = new NpgsqlCommand(script, connection, transaction))
-        {
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
+        await PostgresScript.ExecuteAsync(script, connection, transaction, cancellationToken);
         await ReadAsync(read, connection, transaction, cancellationToken);
 
         foreach (var entry in ledgerEntries)
@@ -65,10 +62,7 @@ internal static class PostgresScriptExecutor
         IReadOnlyList<LedgerEntry> ledgerEntries, string? read, CancellationToken cancellationToken)
     {
         var schema = PostgresProvider.TargetSchemaOf(session.ConnectionString);
-        await using (var command = new NpgsqlCommand(script, session.Connection, session.Transaction))
-        {
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
+        await PostgresScript.ExecuteAsync(script, session.Connection, session.Transaction, cancellationToken);
         await ReadAsync(read, session.Connection, session.Transaction, cancellationToken);
 
         foreach (var entry in ledgerEntries)
