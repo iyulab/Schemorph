@@ -1,5 +1,8 @@
 using System.Collections.Frozen;
+using Schemorph.Core.Migrations;
+using Schemorph.Core.Planning;
 using Schemorph.Core.Providers;
+using Schemorph.Core.Redefine;
 
 namespace Schemorph.Core.Errors;
 
@@ -51,15 +54,29 @@ public sealed record SchemorphError(string Kind, string Code, string Message, st
         => new(KindOf(code), code, message, hint);
 
     /// <summary>
-    /// A failure no stage classified, which a surface reports under
-    /// <paramref name="code"/>. When <paramref name="provider"/> recognizes an engine
-    /// error in it, the envelope says so: the engine's code and message, the provider's
-    /// translation as the hint (a cause the tool has established), and
-    /// <see cref="Engine"/>. An engine error with no translation keeps no hint and is
-    /// marked untranslated in the message. Anything else is the exception's own message
-    /// with no hint, as before: a guessed cause is worse than none.
+    /// The error an operation that threw is reported as, on every surface. An exception that says what went wrong has its
+    /// own code, whichever operation raised it. Anything else is reported under <paramref name="operationCode"/>
+    /// (<c>compare_failed</c>, <c>apply_failed</c>, <c>inspect_failed</c>): when <paramref name="provider"/> recognizes an
+    /// engine error in it, the envelope carries the engine's code and message, the provider's translation as the hint
+    /// (a cause the tool has established), and <see cref="Engine"/>; an engine error with no translation keeps no hint and
+    /// is marked untranslated in the message; the rest is the exception's own message with no hint, because a guessed
+    /// cause is worse than none.
     /// </summary>
-    public static SchemorphError ForUnclassified(string code, Exception exception, IDatabaseProvider? provider)
+    public static SchemorphError ForException(string operationCode, Exception exception, IDatabaseProvider? provider)
+        => exception switch
+        {
+            TemporaryWorkspaceException => Create("temp_workspace_unavailable", exception.Message,
+                $"Set {TemporaryWorkspaceException.EnvironmentVariables} to a directory that exists and is writable, then re-run."),
+            MigrationException migration => Create("migration_failed", exception.Message,
+                migration.Hint ?? "Applied migrations are immutable; add a new V####__*.sql instead of editing old ones."),
+            RedefineException => Create("redefine_failed", exception.Message,
+                "Break the cycle by extracting the shared logic into a separate object."),
+            UnsupportedByProviderException unsupported => unsupported.ToError(),
+            ReviewScriptRenderer.ScriptUnavailableException => Create("review_script_unavailable", exception.Message),
+            _ => ForUnclassified(operationCode, exception, provider),
+        };
+
+    private static SchemorphError ForUnclassified(string code, Exception exception, IDatabaseProvider? provider)
     {
         var engine = provider is null ? null : EngineErrors.Find(provider, exception);
         if (engine is null) return Create(code, exception.Message);

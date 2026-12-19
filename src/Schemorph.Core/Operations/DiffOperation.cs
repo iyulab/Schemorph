@@ -19,6 +19,14 @@ public static class DiffOperation
     /// <summary>Which stage produced the errors — callers map this to their error vocabulary.</summary>
     public enum FailureStage { None, Compare, DesiredState }
 
+    /// <summary>
+    /// The error code a failed <c>diff</c> or <c>status</c> is reported under — one mapping for every surface
+    /// (docs/errors.md). Files that are wrong have to be edited; a comparison that could not be made, an incomplete
+    /// one included, is reported as that and never as a plan.
+    /// </summary>
+    public static string ErrorFor(FailureStage stage)
+        => stage == FailureStage.DesiredState ? "invalid_desired_state" : "compare_failed";
+
     /// <param name="UpdateScript">
     /// The declarative stage's update script exactly as the provider generated it —
     /// the text a publish would execute, not a reassembly of the per-change slices

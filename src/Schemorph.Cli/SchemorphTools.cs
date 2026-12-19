@@ -72,7 +72,7 @@ internal sealed class SchemorphTools
             if (!result.Success)
             {
                 var badState = result.Stage == DiffOperation.FailureStage.DesiredState;
-                return Error(badState ? "invalid_desired_state" : "compare_failed",
+                return Error(DiffOperation.ErrorFor(result.Stage),
                     string.Join("; ", result.Errors.Select(m => $"{m.Code}: {m.Text}")),
                     badState ? "Fix the desired-state files named in the message." : null,
                     engine: EngineErrors.FirstIn(result.Errors));
@@ -80,27 +80,12 @@ internal sealed class SchemorphTools
 
             return Ok(PlanRenderer.ToJson(result.Plan!));
         }
-        catch (MigrationException ex)
-        {
-            return Error("migration_failed", ex.Message,
-                ex.Hint ?? "Applied migrations are immutable; add a new V####__*.sql instead of editing old ones.");
-        }
-        catch (TemporaryWorkspaceException ex)
-        {
-            return TempWorkspaceError(ex);
-        }
-        catch (UnsupportedByProviderException ex)
-        {
-            // A declared boundary, not a failure: this provider cannot plan what was asked (the online
-            // stage on a provider that has none). Nothing was touched.
-            return Error("not_implemented", ex.Message, ex.ToError().Hint);
-        }
         catch (Exception ex)
         {
             // Without this the exception escapes into the MCP framework's own error
             // shape, and the promise these tools make — one envelope everywhere —
             // is false exactly when it matters.
-            return Unclassified("compare_failed", ex);
+            return FromException("compare_failed", ex);
         }
     }
 
@@ -123,13 +108,9 @@ internal sealed class SchemorphTools
             var result = await InspectOperation.RunAsync(ProviderSelection.Current.Provider, url, outDir, cancellationToken);
             return Ok(JsonSerializer.Serialize(new { files = result.WrittenFiles }, ErrorJson));
         }
-        catch (TemporaryWorkspaceException ex)
-        {
-            return TempWorkspaceError(ex);
-        }
         catch (Exception ex)
         {
-            return Unclassified("inspect_failed", ex);
+            return FromException("inspect_failed", ex);
         }
     }
 
@@ -172,7 +153,7 @@ internal sealed class SchemorphTools
                 new StatusOperation.Request(schemaDir, url, migrationsDir, preDir), cancellationToken);
             if (!result.Success)
             {
-                var code = result.Stage == DiffOperation.FailureStage.DesiredState ? "invalid_desired_state" : "compare_failed";
+                var code = DiffOperation.ErrorFor(result.Stage);
                 return Error(code, string.Join("; ", result.Errors.Select(m => $"{m.Code}: {m.Text}")),
                     "Fix the desired-state files or verify the connection.",
                     engine: EngineErrors.FirstIn(result.Errors));
@@ -199,18 +180,9 @@ internal sealed class SchemorphTools
                 },
             }, ResultJson));
         }
-        catch (TemporaryWorkspaceException ex)
-        {
-            return TempWorkspaceError(ex);
-        }
-        catch (Schemorph.Core.Migrations.MigrationException ex)
-        {
-            return Error("migration_failed", ex.Message,
-                ex.Hint ?? "Applied migrations are immutable; add a new V####__*.sql instead of editing old ones.");
-        }
         catch (Exception ex)
         {
-            return Unclassified("compare_failed", ex);
+            return FromException("compare_failed", ex);
         }
     }
 
@@ -337,29 +309,9 @@ internal sealed class SchemorphTools
                 },
             }, ResultJson));
         }
-        catch (TemporaryWorkspaceException ex)
-        {
-            return TempWorkspaceError(ex);
-        }
-        catch (Schemorph.Core.Migrations.MigrationException ex)
-        {
-            return Error("migration_failed", ex.Message,
-                ex.Hint ?? "Applied migrations are immutable; add a new V####__*.sql instead of editing old ones.");
-        }
-        catch (Schemorph.Core.Redefine.RedefineException ex)
-        {
-            return Error("redefine_failed", ex.Message,
-                "Break the cycle by extracting the shared logic into a separate object.");
-        }
-        catch (UnsupportedByProviderException ex)
-        {
-            // A declared boundary, not a failure: this provider cannot honor what was asked
-            // (a lock timeout where the apply is not one transaction). Nothing was touched.
-            return Error("not_implemented", ex.Message, ex.ToError().Hint);
-        }
         catch (Exception ex)
         {
-            return Unclassified("apply_failed", ex);
+            return FromException("apply_failed", ex);
         }
     }
 
@@ -372,15 +324,6 @@ internal sealed class SchemorphTools
         "SCHEMORPH_URL is not set in the MCP server's environment.",
         "Configure the connection string as an environment variable on the server entry " +
         "(e.g. \"env\": {\"SCHEMORPH_URL\": \"...\"}); it is never passed through the conversation.");
-
-    /// <summary>
-    /// The tool's own scratch directory could not be created — the same answer on
-    /// every tool, naming the directory and the variable that moves it. Here the
-    /// variable lives in the MCP server entry, not the caller's shell.
-    /// </summary>
-    private static CallToolResult TempWorkspaceError(TemporaryWorkspaceException ex) =>
-        Error("temp_workspace_unavailable", ex.Message,
-            $"Set {TemporaryWorkspaceException.EnvironmentVariables} in the MCP server's environment to a directory that exists and is writable.");
 
     /// <summary>A tool's successful result: the JSON document as text content.</summary>
     private static CallToolResult Ok(string json) =>
@@ -404,13 +347,19 @@ internal sealed class SchemorphTools
                     { Stage = stage, Committed = committed, Engine = engine }) },
             ErrorJson));
 
-    /// <summary>A failure no stage classified: the CLI's <c>FailUnclassified</c>, verbatim.</summary>
-    private static CallToolResult Unclassified(string code, Exception ex)
+    /// <summary>
+    /// An operation that threw: the CLI's <c>FailException</c>. One hint differs — the variable that moves the
+    /// scratch directory lives in the MCP server entry, not in the caller's shell.
+    /// </summary>
+    private static CallToolResult FromException(string operationCode, Exception ex)
     {
-        var error = SchemorphError.ForUnclassified(code, ex, ProviderSelection.CurrentProviderOrNull);
+        var error = SchemorphError.ForException(operationCode, ex, ProviderSelection.CurrentProviderOrNull);
+        var hint = ex is TemporaryWorkspaceException
+            ? $"Set {TemporaryWorkspaceException.EnvironmentVariables} in the MCP server's environment to a directory that exists and is writable."
+            : Redaction.RedactOrNull(error.Hint);
         return Failed(JsonSerializer.Serialize(
             new { error = ProviderSelection.WithConnectionHint(error with
-                { Message = Redaction.Redact(error.Message), Hint = Redaction.RedactOrNull(error.Hint) }) },
+                { Message = Redaction.Redact(error.Message), Hint = hint }) },
             ErrorJson));
     }
 }

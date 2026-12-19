@@ -5,6 +5,23 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Fixed
+
+- **The MCP `diff` and `status` tools report a dependency cycle as `redefine_failed`.** They answered `compare_failed`
+  (kind `execution`, no hint), which tells an agent that a retry may help, where the CLI answered `redefine_failed`
+  (kind `invalid_state`) with the way out: the files have to change.
+- **The error reference lists every engine code that is translated, per provider.** It said PostgreSQL has no translation for
+  narrowing a column below its data; `22001` and `22003` have one.
+
+### Changed
+
+- **`SchemorphError.ForUnclassified` is now `SchemorphError.ForException`.** It also answers the exceptions that have a code of
+  their own (`TemporaryWorkspaceException`, `MigrationException`, `RedefineException`, `UnsupportedByProviderException`,
+  `ScriptUnavailableException`), so a library caller needs one `catch`; the CLI and the MCP tools use it for every verb.
+  To move: rename the call, and drop the `catch` blocks that only chose a code.
+
 ## 0.28.0 — 2026-12-18
 
 ### Added

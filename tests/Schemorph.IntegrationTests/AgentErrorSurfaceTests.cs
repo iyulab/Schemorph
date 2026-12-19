@@ -137,6 +137,31 @@ public sealed class AgentErrorSurfaceTests : IDisposable
         Assert.False(error.TryGetProperty("committed", out _));
     }
 
+    /// <summary>
+    /// Two functions that call each other cannot be ordered, and only editing a file fixes that: `invalid_state`, not
+    /// the `execution` that tells an agent a retry may help.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("schemorph_diff")]
+    [InlineData("schemorph_status")]
+    [InlineData("schemorph_apply")]
+    public async Task A_dependency_cycle_is_redefine_failed_on_every_tool_that_plans(string tool)
+    {
+        Write("schema/functions/dbo.A.sql", "CREATE FUNCTION dbo.A (@n INT) RETURNS INT AS BEGIN RETURN dbo.B(@n); END;\nGO\n");
+        Write("schema/functions/dbo.B.sql", "CREATE FUNCTION dbo.B (@n INT) RETURNS INT AS BEGIN RETURN dbo.A(@n); END;\nGO\n");
+
+        await using var client = await ConnectAsync();
+        var args = new Dictionary<string, object?> { ["schemaDir"] = SchemaDir };
+        if (tool == "schemorph_apply") args["expectedPlanHash"] = "deadbeef";
+
+        var error = Parse(await client.CallToolAsync(tool, args)).GetProperty("error");
+
+        Assert.Equal("redefine_failed", error.GetProperty("code").GetString());
+        Assert.Equal("invalid_state", error.GetProperty("kind").GetString());
+        Assert.Contains("dbo.A, dbo.B", error.GetProperty("message").GetString()!);
+        Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("hint").GetString()));
+    }
+
     [SkippableFact]
     public async Task Every_tool_answers_a_failure_with_the_envelope()
     {

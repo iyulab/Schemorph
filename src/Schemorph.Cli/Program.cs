@@ -363,33 +363,13 @@ async Task<int> RunApply(string[] args, string format)
         // diff and status use, so a deployment script loops on it instead of stopping half-way.
         return outcome.Deferred ? ExitChangesPending : ExitNoChanges;
     }
-    catch (TemporaryWorkspaceException ex)
-    {
-        return FailTempWorkspace(format, ex);
-    }
-    catch (MigrationException ex)
-    {
-        return Fail(format, "migration_failed", ex.Message,
-            ex.Hint ?? "Applied migrations are immutable; add a new V####__*.sql instead of editing old ones.");
-    }
-    catch (RedefineException ex)
-    {
-        return Fail(format, "redefine_failed", ex.Message,
-            "Break the cycle by extracting the shared logic into a separate object.");
-    }
-    catch (UnsupportedByProviderException ex)
-    {
-        // A declared boundary, not a failure: this provider cannot honor what was asked (a lock
-        // timeout on a provider whose apply is not one transaction). Nothing was touched.
-        return Emit(format, ex.ToError());
-    }
     catch (Exception ex)
     {
         // No guessed hint: unless the provider recognizes an engine error it has a
         // translation for, the tool has not established a cause here, and a guess
         // that names the connection string or the schema directory sends the
         // operator to check something it never checked.
-        return FailUnclassified(format, "apply_failed", ex);
+        return FailException(format, "apply_failed", ex);
     }
 }
 
@@ -433,7 +413,7 @@ async Task<int> RunStatus(string[] args, string format)
         {
             var badState = result.Stage == DiffOperation.FailureStage.DesiredState;
             return Fail(format,
-                badState ? "invalid_desired_state" : "compare_failed",
+                DiffOperation.ErrorFor(result.Stage),
                 Detail(format, result.Errors,
                     badState ? "Desired state is invalid." : "Comparison reported errors."),
                 SeeMessages(format),
@@ -483,23 +463,9 @@ async Task<int> RunStatus(string[] args, string format)
         // Same convention as diff: pending work = exit 2, so scripts/agents can branch.
         return status.HasPendingWork ? ExitChangesPending : ExitNoChanges;
     }
-    catch (TemporaryWorkspaceException ex)
-    {
-        return FailTempWorkspace(format, ex);
-    }
-    catch (MigrationException ex)
-    {
-        return Fail(format, "migration_failed", ex.Message,
-            ex.Hint ?? "Applied migrations are immutable; add a new V####__*.sql instead of editing old ones.");
-    }
-    catch (RedefineException ex)
-    {
-        return Fail(format, "redefine_failed", ex.Message,
-            "Break the cycle by extracting the shared logic into a separate object.");
-    }
     catch (Exception ex)
     {
-        return FailUnclassified(format, "compare_failed", ex);   // see apply's note
+        return FailException(format, "compare_failed", ex);   // see apply's note
     }
 }
 
@@ -529,16 +495,12 @@ async Task<int> RunInspect(string[] args, string format)
         }
         return ExitNoChanges;
     }
-    catch (TemporaryWorkspaceException ex)
-    {
-        return FailTempWorkspace(format, ex);
-    }
     catch (Exception ex)
     {
         // The hint used to name "the connection string and output directory"; a
         // consumer chased both and neither was the cause (the throw came from a
         // temp-workspace write). Silence beats a confident wrong direction.
-        return FailUnclassified(format, "inspect_failed", ex);
+        return FailException(format, "inspect_failed", ex);
     }
 }
 
@@ -587,7 +549,7 @@ async Task<int> RunDiff(string[] args, string format)
         {
             var badState = result.Stage == DiffOperation.FailureStage.DesiredState;
             return Fail(format,
-                badState ? "invalid_desired_state" : "compare_failed",
+                DiffOperation.ErrorFor(result.Stage),
                 Detail(format, result.Errors,
                     badState ? "Desired state is invalid." : "Comparison reported errors."),
                 SeeMessages(format),
@@ -597,16 +559,9 @@ async Task<int> RunDiff(string[] args, string format)
         var plan = result.Plan!;
         if (format == "sql")
         {
-            try
-            {
-                Console.WriteLine(ReviewScriptRenderer.Render(plan, url, DateTimeOffset.UtcNow));
-            }
-            catch (ReviewScriptRenderer.ScriptUnavailableException ex)
-            {
-                // A partial approval artifact is worse than none (Y6): the reviewer
-                // would sign a document that silently omits a stage.
-                return Fail(format, "review_script_unavailable", ex.Message, hint: null);
-            }
+            // Throws when the engine could not generate the script: a partial approval artifact is worse
+            // than none (Y6) — the reviewer would sign a document that silently omits a stage.
+            Console.WriteLine(ReviewScriptRenderer.Render(plan, url, DateTimeOffset.UtcNow));
         }
         else
         {
@@ -614,29 +569,9 @@ async Task<int> RunDiff(string[] args, string format)
         }
         return plan.HasPendingWork ? ExitChangesPending : ExitNoChanges;
     }
-    catch (UnsupportedByProviderException ex)
-    {
-        // A declared boundary, not a failure: this provider cannot plan what was asked (the online
-        // stage on a provider that has none). Nothing was touched.
-        return Emit(format, ex.ToError());
-    }
-    catch (TemporaryWorkspaceException ex)
-    {
-        return FailTempWorkspace(format, ex);
-    }
-    catch (MigrationException ex)
-    {
-        return Fail(format, "migration_failed", ex.Message,
-            ex.Hint ?? "Applied migrations are immutable; add a new V####__*.sql instead of editing old ones.");
-    }
-    catch (RedefineException ex)
-    {
-        return Fail(format, "redefine_failed", ex.Message,
-            "Break the cycle by extracting the shared logic into a separate object.");
-    }
     catch (Exception ex)
     {
-        return FailUnclassified(format, "compare_failed", ex);   // see apply's note
+        return FailException(format, "compare_failed", ex);   // see apply's note
     }
 }
 
@@ -694,15 +629,6 @@ static string Detail(string format, IReadOnlyList<RawMessage> messages, string s
     return messages.Count == 0 ? summary : string.Join("; ", messages.Select(m => $"{m.Code}: {m.Text}"));
 }
 
-/// <summary>
-/// The tool's own scratch directory could not be created. Every verb that touches
-/// a database can hit this, and it is the same answer everywhere — so the code and
-/// hint follow the exception, not the verb that happened to raise it.
-/// </summary>
-static int FailTempWorkspace(string format, TemporaryWorkspaceException ex) =>
-    Fail(format, "temp_workspace_unavailable", ex.Message,
-        $"Set {TemporaryWorkspaceException.EnvironmentVariables} to a directory that exists and is writable, then re-run.");
-
 /// <summary>"See messages above" is true only where there are messages above.</summary>
 static string? SeeMessages(string format) => format == "json" ? null : "See messages above.";
 
@@ -720,12 +646,12 @@ static int Fail(string format, string code, string message, string? hint, Engine
         with { Engine = engine });
 
 /// <summary>
-/// A failure no stage classified: described by the selected provider when it is an
-/// engine error (docs/errors.md, "Engine errors"), the exception's own message otherwise.
+/// An operation that threw: the code follows the exception where it says what went wrong, and the verb
+/// otherwise (docs/errors.md) — decided in the core, the same for the MCP tools.
 /// </summary>
-static int FailUnclassified(string format, string code, Exception ex)
+static int FailException(string format, string code, Exception ex)
 {
-    var error = SchemorphError.ForUnclassified(code, ex, ProviderSelection.CurrentProviderOrNull);
+    var error = SchemorphError.ForException(code, ex, ProviderSelection.CurrentProviderOrNull);
     return Emit(format, error with
     {
         Message = Redaction.Redact(error.Message),

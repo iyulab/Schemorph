@@ -53,7 +53,7 @@ public sealed class EngineErrorTests
     {
         var provider = new FakeProvider { EngineErrorDescriber = _ => Translated };
 
-        var error = SchemorphError.ForUnclassified("compare_failed", new Exception("raw text"), provider);
+        var error = SchemorphError.ForException("compare_failed", new Exception("raw text"), provider);
 
         Assert.Equal("E1: the engine refused", error.Message);
         Assert.Equal("Do the next thing.", error.Hint);
@@ -65,7 +65,7 @@ public sealed class EngineErrorTests
     {
         var provider = new FakeProvider { EngineErrorDescriber = _ => Untranslated };
 
-        var error = SchemorphError.ForUnclassified("compare_failed", new Exception("raw text"), provider);
+        var error = SchemorphError.ForException("compare_failed", new Exception("raw text"), provider);
 
         Assert.StartsWith("E2: the engine refused", error.Message);
         Assert.Contains(EngineError.UntranslatedMarker, error.Message);
@@ -76,8 +76,8 @@ public sealed class EngineErrorTests
     [Fact]
     public void An_unclassified_failure_that_is_not_the_engines_is_reported_as_before()
     {
-        var error = SchemorphError.ForUnclassified("apply_failed", new Exception("raw text"), new FakeProvider());
-        var withoutProvider = SchemorphError.ForUnclassified("apply_failed", new Exception("raw text"), provider: null);
+        var error = SchemorphError.ForException("apply_failed", new Exception("raw text"), new FakeProvider());
+        var withoutProvider = SchemorphError.ForException("apply_failed", new Exception("raw text"), provider: null);
 
         Assert.Equal(SchemorphError.Create("apply_failed", "raw text"), error);
         Assert.Equal(error, withoutProvider);

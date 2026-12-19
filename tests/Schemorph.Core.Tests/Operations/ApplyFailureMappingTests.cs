@@ -25,6 +25,16 @@ public sealed class ApplyFailureMappingTests
         Assert.Equal((code, label), ApplyOperation.ErrorFor(stage));
     }
 
+    [Theory]
+    [InlineData(DiffOperation.FailureStage.DesiredState, "invalid_desired_state", "invalid_state")]
+    [InlineData(DiffOperation.FailureStage.Compare, "compare_failed", "execution")]
+    public void A_failed_diff_or_status_says_whether_the_files_or_the_comparison_failed(
+        DiffOperation.FailureStage stage, string code, string kind)
+    {
+        Assert.Equal(code, DiffOperation.ErrorFor(stage));
+        Assert.Equal(kind, SchemorphError.KindOf(code));
+    }
+
     [Fact]
     public void Every_failure_stage_is_covered_and_reports_a_catalogued_code()
     {
