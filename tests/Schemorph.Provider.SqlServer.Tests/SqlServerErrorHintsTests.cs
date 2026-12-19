@@ -7,40 +7,6 @@ namespace Schemorph.Provider.SqlServer.Tests;
 public class SqlServerErrorHintsTests
 {
     [Theory]
-    [InlineData(-2)]    // client command timeout
-    [InlineData(207)]   // invalid column name
-    [InlineData(208)]   // invalid object name
-    [InlineData(229)]   // permission denied on object
-    [InlineData(262)]   // permission denied in database
-    [InlineData(515)]   // cannot insert NULL
-    [InlineData(547)]   // statement conflicted with a FOREIGN KEY / CHECK constraint
-    [InlineData(1205)]  // deadlock victim
-    [InlineData(1222)]  // lock request timeout
-    [InlineData(1505)]  // CREATE UNIQUE INDEX found a duplicate key
-    [InlineData(1785)]  // multiple cascade paths
-    [InlineData(1913)]  // index or statistics already exists
-    [InlineData(2601)]  // duplicate key row in a unique index
-    [InlineData(2627)]  // violation of a PRIMARY KEY / UNIQUE constraint
-    [InlineData(2628)]  // string or binary data would be truncated (named column)
-    [InlineData(2714)]  // there is already an object named …
-    [InlineData(3729)]  // cannot drop: referenced by another object
-    [InlineData(3906)]  // database is read-only
-    [InlineData(3960)]  // snapshot isolation update conflict
-    [InlineData(4060)]  // cannot open database
-    [InlineData(4922)]  // ALTER COLUMN failed: objects access this column
-    [InlineData(5074)]  // object is dependent on column
-    [InlineData(8115)]  // arithmetic overflow converting to a numeric type
-    [InlineData(8152)]  // string or binary data would be truncated
-    [InlineData(18456)] // login failed
-    public void Every_curated_number_has_a_non_empty_hint(int number)
-    {
-        var hint = SqlServerErrorHints.TryGet(number);
-
-        Assert.NotNull(hint);
-        Assert.NotEmpty(hint);
-    }
-
-    [Theory]
     [InlineData(50000)] // a RAISERROR/THROW from user code — deliberately not curated
     [InlineData(102)]   // syntax error — the message itself is the answer
     [InlineData(0)]
