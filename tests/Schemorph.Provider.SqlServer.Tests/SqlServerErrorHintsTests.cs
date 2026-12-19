@@ -49,6 +49,25 @@ public class SqlServerErrorHintsTests
         Assert.Null(SqlServerErrorHints.TryGet(number));
     }
 
+    // The documented table is the contract, so it is read rather than copied here: a code curated without a row, or a
+    // row whose hint was taken away, fails.
+    [Fact]
+    public void The_documented_translations_are_the_curated_ones()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Schemorph.slnx"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        var rows = File.ReadAllLines(Path.Combine(dir!.FullName, "docs", "errors.md"))
+            .SkipWhile(l => l != "| What went wrong | SQL Server | PostgreSQL |")
+            .Skip(2)
+            .TakeWhile(l => l.StartsWith('|'))
+            .ToList();
+
+        var documented = rows.SelectMany(r => r.Split('|')[2].Split('`').Where((_, i) => i % 2 == 1));
+
+        Assert.Equal(SqlServerErrorHints.Numbers.Select(n => $"Msg {n}").Order(StringComparer.Ordinal), documented.Order(StringComparer.Ordinal));
+    }
+
     private const string Relay =
         "Core Microsoft SqlClient Data Provider: Msg 1505, Level 16, State 1, Line 1 The CREATE UNIQUE INDEX " +
         "statement terminated because a duplicate key was found for the object name 'dbo.Orders'.";

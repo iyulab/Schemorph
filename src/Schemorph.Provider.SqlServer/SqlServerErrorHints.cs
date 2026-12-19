@@ -75,6 +75,9 @@ internal static class SqlServerErrorHints
         [18456] = Authentication,
     };
 
+    /// <summary>The numbers with a hint — the SQL Server column of the table in docs/errors.md ("Engine errors").</summary>
+    public static IEnumerable<int> Numbers => ByNumber.Keys;
+
     /// <summary>The known hint for server error <paramref name="number"/>, or <c>null</c> for an unrecognized one.</summary>
     public static string? TryGet(int number) => ByNumber.GetValueOrDefault(number);
 }

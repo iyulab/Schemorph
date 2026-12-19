@@ -40,6 +40,30 @@ public class PostgresSqlStateHintsTests
         Assert.NotEmpty(hint);
     }
 
+    // The documented table is the contract, so it is read rather than copied here: a code curated without a row, or a
+    // row whose hint was taken away, fails.
+    [Fact]
+    public void The_documented_translations_are_the_curated_ones()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Schemorph.slnx"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        var rows = File.ReadAllLines(Path.Combine(dir!.FullName, "docs", "errors.md"))
+            .SkipWhile(l => l != "| What went wrong | SQL Server | PostgreSQL |")
+            .Skip(2)
+            .TakeWhile(l => l.StartsWith('|'))
+            .ToList();
+
+        var documented = rows.SelectMany(r => r.Split('|')[3].Split('`').Where((_, i) => i % 2 == 1));
+
+        Assert.Equal(PostgresSqlStateHints.Codes.Order(StringComparer.Ordinal), documented.Order(StringComparer.Ordinal));
+    }
+
+    // An online hint replaces an ordinary one; on a code with no ordinary hint it would be a translation the document leaves out.
+    [Fact]
+    public void Every_online_hint_replaces_an_ordinary_one()
+        => Assert.Subset(PostgresSqlStateHints.Codes.ToHashSet(), PostgresSqlStateHints.OnlineCodes.ToHashSet());
+
     [Theory]
     [InlineData("XX000")] // internal_error — deliberately not in the allowlist
     [InlineData("08006")] // connection_failure — deliberately not in the allowlist

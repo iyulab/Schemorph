@@ -70,13 +70,29 @@ column its table no longer declares, and `diff` finds it when the engine refuses
   **`untranslated engine error`**: the text is the database's, passed through unchanged,
   and no hint is guessed — the rule above applies to engine errors too.
 
-Translations are curated per provider for the codes a schema operation actually hits —
-the same classes in both: constraint violations against existing rows, missing or
-duplicate objects, dependent objects, authentication, permissions, a read-only or missing
-database, locks, deadlocks and timeouts, plus SQL Server's refusal of a second cascade path
-and of narrowing a column below its data. A SQL Server error relayed by a failed publish is
-coded and translated by the server's own number, and its message is the server's text
-without the publish's framing. `engine` is absent when the failure was not the engine's.
+Translations are curated per provider for the codes a schema operation actually hits.
+These are all of them, in the form `engine.code` gives them:
+
+| What went wrong | SQL Server | PostgreSQL |
+|---|---|---|
+| Existing rows break a constraint being added | `Msg 515` `Msg 547` `Msg 1505` `Msg 2601` `Msg 2627` | `23502` `23503` `23505` `23514` `23P01` |
+| A column is narrowed below the data it holds | `Msg 2628` `Msg 8115` `Msg 8152` | `22001` `22003` |
+| A column, table or routine it names is missing | `Msg 207` `Msg 208` | `42703` `42P01` `42883` |
+| The object already exists | `Msg 1913` `Msg 2714` | `42710` `42P07` |
+| Another object depends on it | `Msg 3729` `Msg 4922` `Msg 5074` | `2BP01` |
+| A second cascade path | `Msg 1785` | |
+| Authentication | `Msg 18456` | `28000` `28P01` |
+| Permission | `Msg 229` `Msg 262` | `42501` |
+| The database is missing or cannot be opened | `Msg 4060` | `3D000` |
+| The database or session is read-only | `Msg 3906` | `25006` |
+| Locked by another session | `Msg 1222` | `55006` `55P03` |
+| Deadlock, or a conflict with a concurrent change | `Msg 1205` `Msg 3960` | `40P01` `40001` |
+| A statement ran out of time | `Msg -2` | `57014` |
+| No free connection | | `53300` |
+
+A SQL Server error relayed by a failed publish is coded and translated by the server's own
+number, and its message is the server's text without the publish's framing. `engine` is
+absent when the failure was not the engine's.
 
 ### A failed `apply`: `stage` and `committed`
 

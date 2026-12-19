@@ -86,6 +86,12 @@ internal static class PostgresSqlStateHints
                     "the same apply - or raise the lock timeout if the wait is expected.",
     };
 
+    /// <summary>The codes with a hint — the PostgreSQL column of the table in docs/errors.md ("Engine errors").</summary>
+    public static IEnumerable<string> Codes => ByCode.Keys;
+
+    /// <summary>The codes whose hint changes in the online stage.</summary>
+    public static IEnumerable<string> OnlineCodes => ByCodeOnline.Keys;
+
     /// <summary>The known hint for <paramref name="sqlState"/>, or <c>null</c> for an unrecognized code.</summary>
     public static string? TryGet(string sqlState) => ByCode.GetValueOrDefault(sqlState);
 
