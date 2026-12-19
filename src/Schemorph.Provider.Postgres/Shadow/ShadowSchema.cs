@@ -243,7 +243,7 @@ internal sealed class ShadowSchema : IAsyncDisposable
             FROM pg_constraint con
             JOIN pg_class c ON c.oid = con.conrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = @schema AND con.contype = 'c'
+            WHERE n.nspname = @schema AND con.contype = 'c' AND (con.conislocal OR NOT c.relispartition)
             ORDER BY c.relname, con.conname
             """;
 
@@ -301,11 +301,13 @@ internal sealed class ShadowSchema : IAsyncDisposable
         // Only indexes with a predicate: an index without one renders parse-stably, and an index that backs a
         // constraint has none (a constraint takes no WHERE).
         const string readPartialIndexes = """
-            SELECT ic.relname, pg_get_indexdef(i.indexrelid)
+            SELECT ic.relname, pg_get_indexdef(i.indexrelid), quote_ident(n.nspname) || '.' || quote_ident(c.relname)
             FROM pg_index i
             JOIN pg_class ic ON ic.oid = i.indexrelid
+            JOIN pg_class c ON c.oid = i.indrelid
             JOIN pg_namespace n ON n.oid = ic.relnamespace
             WHERE n.nspname = @schema AND i.indpred IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM pg_inherits attached WHERE attached.inhrelid = i.indexrelid)
             ORDER BY ic.relname
             """;
 
@@ -317,7 +319,7 @@ internal sealed class ShadowSchema : IAsyncDisposable
             while (await reader.ReadAsync(cancellationToken))
             {
                 var index = $"{DesiredStateRenderer.Quote(Name)}.{DesiredStateRenderer.Quote(reader.GetString(0))}";
-                recreates.Add($"DROP INDEX {index};\n{reader.GetString(1)};");
+                recreates.Add($"DROP INDEX {index};\n{CatalogReader.OnEveryPartition(reader.GetString(1), reader.GetString(2))};");
             }
         }
         if (recreates.Count == 0) return;

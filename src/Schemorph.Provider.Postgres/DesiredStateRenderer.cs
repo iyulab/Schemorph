@@ -102,6 +102,15 @@ internal static class DesiredStateRenderer
         return sql.ToString();
     }
 
+    /// <summary>A partition's column as <c>PARTITION OF</c> lists it: no type, only what differs from the parent's.</summary>
+    private static string RenderPartitionColumn(PostgresColumn column)
+    {
+        var type = " " + column.DataType;
+        var rendered = RenderColumn(column);
+        var at = Quote(column.Name).Length;
+        return rendered.Remove(at, type.Length);
+    }
+
     internal static string IdentityClause(PostgresColumn column)
     {
         var sql = new StringBuilder(column.Identity == PostgresIdentity.Always
@@ -119,9 +128,20 @@ internal static class DesiredStateRenderer
         var qualified = $"{Quote(table.Schema)}.{Quote(table.Name)}";
         var sql = new StringBuilder();
 
-        if (table.Columns.Count == 0)
+        var partitioned = table.PartitionKey is null ? "" : $" PARTITION BY {table.PartitionKey}";
+        if (table.PartitionOf is { } partition)
         {
-            sql.Append("CREATE TABLE ").Append(qualified).AppendLine(" ();");
+            sql.Append("CREATE TABLE ").Append(qualified)
+               .Append(" PARTITION OF ").Append(Quote(table.Schema)).Append('.').Append(Quote(partition.Parent));
+            if (table.Columns.Count > 0)
+            {
+                sql.Append(" (\n    ").AppendJoin(",\n    ", table.Columns.Select(RenderPartitionColumn)).Append("\n)");
+            }
+            sql.Append(' ').Append(partition.Bound).Append(partitioned).AppendLine(";");
+        }
+        else if (table.Columns.Count == 0)
+        {
+            sql.Append("CREATE TABLE ").Append(qualified).Append(" ()").Append(partitioned).AppendLine(";");
         }
         else
         {
@@ -131,7 +151,7 @@ internal static class DesiredStateRenderer
                 sql.Append("    ").Append(RenderColumn(table.Columns[i]))
                    .AppendLine(i == table.Columns.Count - 1 ? "" : ",");
             }
-            sql.AppendLine(");");
+            sql.Append(')').Append(partitioned).AppendLine(";");
         }
 
         foreach (var constraint in table.Constraints)
@@ -148,8 +168,15 @@ internal static class DesiredStateRenderer
             if (!index.IsValid)
             {
                 // The definition alone would read as a good index. It is not one: the engine ignores it.
-                sql.AppendLine("-- This index is INVALID in the database (a failed concurrent build). Applying a")
-                   .AppendLine("-- desired state that declares it rebuilds it.");
+                if (table.PartitionKey is null)
+                {
+                    sql.AppendLine("-- This index is INVALID in the database (a failed concurrent build). Applying a")
+                       .AppendLine("-- desired state that declares it rebuilds it.");
+                }
+                else
+                {
+                    sql.AppendLine("-- This index is INVALID in the database: not every partition has it attached.");
+                }
             }
             sql.Append(index.Definition.TrimEnd(';', ' ', '\r', '\n')).AppendLine(";");
         }

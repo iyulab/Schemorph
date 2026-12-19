@@ -219,31 +219,32 @@ for what it moves, what it leaves when a statement fails, and why re-running con
 The declared index never carries the keyword: how an index is built is a property of the
 apply, not of the state.
 
-What the option does not cover: **a partitioned table's indexes** (partitioned tables are
-refused altogether — see the next section), **PRIMARY KEY,
+What the option does not cover: **a partitioned table's indexes** (a change to a
+partitioned table is refused — see the next section), **PRIMARY KEY,
 UNIQUE and EXCLUDE constraints** (no `NOT VALID` form, so they are added in the
 transaction as before), and **SQL Server**, whose online options are a separate decision
 (the option is refused there with `not_implemented`). A migration that needs an index the
 online stage builds cannot use it in the same apply - migrations run before the stage.
 
-## PostgreSQL declarative partitioning is refused
+## PostgreSQL partitioned tables are compared, not changed yet
 
-A partitioned table and its partitions are not read or compared yet. Every path that
-would meet one refuses with `not_implemented` instead of acting on a schema nobody
-declared:
+A partitioned table and each of its partitions are tables of their own: `inspect` writes a
+file for each, and a database whose partitioning matches its files is in sync. The tables,
+views and functions next to them are managed as always. What is not done yet is changing
+the partitioning: when a partitioned table or a partition differs from its file, or exists
+on one side only, `diff`, `apply` and `status` refuse with `not_implemented`, name each one
+and say how it differs, and run nothing. Create or change it in the database yourself (a
+migration can), and bring the files in line.
 
-- a desired-state file with `PARTITION BY`, `PARTITION OF`, or `ALTER TABLE … ATTACH`
-  / `DETACH PARTITION` (the error names the file);
-- `diff`, `apply`, `status` and `inspect` against a schema that holds a partitioned
-  table or a partition (the error names them), whether the files mention them or not —
-  nothing is planned and nothing runs.
-
-Before this refusal the comparison read ordinary tables only: a partitioned table was
-invisible on both sides and each partition read as a standalone table, so a declared
-partitioned table was never created (its partition became a standalone table), a live
-one the files did not mention was planned as a drop of the partition that holds its
-rows, and `inspect` wrote the partition without its parent. Keep partitioned tables in a
-schema Schemorph does not target until they are supported.
+- A partition's file holds only what is its own. The columns, constraints and indexes it has
+  because its parent has them belong to the parent's file; a default, a generation expression
+  or a `NOT NULL` the partition has and the parent does not is in the partition's column list.
+- Declare a partition with `CREATE TABLE … PARTITION OF`. `ALTER TABLE … ATTACH` / `DETACH
+  PARTITION` in a desired-state file is refused: it is a step, not a state. A partition that
+  was attached in the database reads the same as one created in place.
+- Refused wherever they are met: a partition that is a foreign table, a partition (or a table
+  that `INHERITS`) whose parent is in another schema, and (before PostgreSQL 17) a partition with an identity column
+  of its own.
 
 ## A PostgreSQL function/procedure/trigger that changes shape fails loudly, not gracefully
 

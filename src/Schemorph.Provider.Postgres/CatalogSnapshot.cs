@@ -99,4 +99,19 @@ public sealed record PostgresTable(
     string Name,
     IReadOnlyList<PostgresColumn> Columns,
     IReadOnlyList<PostgresConstraint> Constraints,
-    IReadOnlyList<PostgresIndex> Indexes);
+    IReadOnlyList<PostgresIndex> Indexes)
+{
+    /// <summary>A partitioned table's key as the engine renders it (<c>RANGE (at)</c>); null on any other table.</summary>
+    public string? PartitionKey { get; init; }
+
+    /// <summary>
+    /// What a partition is a partition of; null on any other table. A partition's other members hold only what is
+    /// its own: the constraints and indexes it did not get from its parent, and the columns whose default, generation
+    /// expression or NOT NULL differs from the parent's (it can have no column of its own).
+    /// </summary>
+    public PostgresPartition? PartitionOf { get; init; }
+}
+
+/// <param name="Parent">The partitioned table, in the same schema.</param>
+/// <param name="Bound">The bound as the engine renders it: <c>FOR VALUES …</c> or <c>DEFAULT</c>.</param>
+public sealed record PostgresPartition(string Parent, string Bound);

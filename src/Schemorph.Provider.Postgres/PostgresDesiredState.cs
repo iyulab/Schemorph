@@ -107,12 +107,11 @@ internal sealed class PostgresDesiredState : IDesiredState
                     "which a concurrent build cannot join");
             }
 
-            // A partitioned table is not compared yet (the catalog reads ordinary tables); declaring one would be
-            // applied as a schema nobody declared — no parent, and each partition a standalone table.
-            if (parsed.Value.Stmts.Any(s => DeclaresPartitioning(s.Stmt)))
+            // A partition is declared where it is created; attaching or detaching one is a step, not a state.
+            if (parsed.Value.Stmts.Any(s => AttachesOrDetaches(s.Stmt)))
             {
-                throw PostgresProvider.Unsupported(
-                    $"declarative partitioning ({relative}) — PARTITION BY, PARTITION OF, and attaching or detaching a partition");
+                throw Unsupported(
+                    $"ATTACH PARTITION and DETACH PARTITION ({relative}) — declare the partition with CREATE TABLE ... PARTITION OF");
             }
 
             if (parsed.Value.Stmts.All(s => IsModelStatement(s.Stmt)))
@@ -132,13 +131,9 @@ internal sealed class PostgresDesiredState : IDesiredState
 
     private static UnsupportedByProviderException Unsupported(string capability) => PostgresProvider.Unsupported(capability);
 
-    private static bool DeclaresPartitioning(Node statement) => statement switch
-    {
-        { CreateStmt: { } create } => create.Partspec is not null || create.Partbound is not null,
-        { AlterTableStmt: { } alter } => alter.Cmds.Any(c => c.AlterTableCmd?.Subtype
-            is AlterTableType.AtAttachPartition or AlterTableType.AtDetachPartition or AlterTableType.AtDetachPartitionFinalize),
-        _ => false,
-    };
+    private static bool AttachesOrDetaches(Node statement)
+        => statement.AlterTableStmt is { } alter && alter.Cmds.Any(c => c.AlterTableCmd?.Subtype
+            is AlterTableType.AtAttachPartition or AlterTableType.AtDetachPartition or AlterTableType.AtDetachPartitionFinalize);
 
     private static bool IsModelStatement(Node statement) => statement switch
     {

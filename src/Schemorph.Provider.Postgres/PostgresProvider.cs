@@ -466,6 +466,8 @@ public sealed class PostgresProvider : IDatabaseProvider
         // committed schema and stays on its own connection.
         var live = await CatalogReader.ReadTablesAsync(
             connectionString, schema, normalizeSameSchemaReferences: true, cancellationToken, session);
+        var tableChanges = SnapshotComparer.Compare(desired, live);
+        RefusePartitionedChanges(tableChanges, desired, live);
 
         // Programmable objects are created and changed by re-definition, never here —
         // but a file that is deleted leaves its object behind, and only a comparison of
@@ -490,7 +492,7 @@ public sealed class PostgresProvider : IDatabaseProvider
 
         IReadOnlyList<RawChange> changes =
             [.. undeclared.Select(u => new RawChange("Delete", u.ObjectType, u.ObjectName)),
-             .. SnapshotComparer.Compare(desired, live)];
+             .. tableChanges];
         var prerequisites = await PrerequisiteFunctions.ReadAsync(
             connectionString, schema, called, declaredObjects, cancellationToken, session);
         IReadOnlyList<DdlSynthesizer.Statement> statements = WithPrerequisites(
@@ -521,6 +523,29 @@ public sealed class PostgresProvider : IDatabaseProvider
         {
             OnlineSteps = statements.Where(s => s.Online).Select(s => new OnlineStep(s.ObjectName, s.Sql)).ToList(),
         };
+    }
+
+    /// <summary>
+    /// Partitioned tables and partitions are compared, not changed yet: what matches its file needs no statement, and
+    /// anything else is refused by name instead of being planned as an ordinary table's change.
+    /// </summary>
+    private static void RefusePartitionedChanges(
+        IReadOnlyList<RawChange> changes, IReadOnlyList<PostgresTable> desired, IReadOnlyList<PostgresTable> live)
+    {
+        var partitioning = desired.Concat(live)
+            .Where(t => t.PartitionKey is not null || t.PartitionOf is not null)
+            .Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
+        var refused = changes.Where(c => partitioning.Contains(c.ObjectName)).ToList();
+        if (refused.Count == 0) return;
+
+        throw Unsupported(
+            "changing a partitioned table or a partition (they are compared, and these do not match their files: " +
+            string.Join(", ", refused.Select(c => $"{DesiredStateRenderer.Quote(c.ObjectName)} ({c.Operation switch
+            {
+                "Add" => "declared, not in the database",
+                "Delete" => "in the database, not declared",
+                _ => "different",
+            }})")) + ")");
     }
 
     /// <summary>

@@ -7,8 +7,18 @@ change **additively**: consumers must ignore properties they do not know.
 
 ## Unreleased
 
+### Added
+
+- **PostgreSQL: a schema with partitioned tables can be inspected and managed.** Partitioned tables and partitions (by
+  range, list or hash, at any depth, created in place or attached) are read and compared, one file each, and the objects
+  next to them change as always. Before, one partitioned table in the schema made every command refuse. A change to the
+  partitioning itself is still refused (`not_implemented`), now naming each table and how it differs — see
+  `docs/limitations.md`.
+
 ### Fixed
 
+- **PostgreSQL: a table that `INHERITS` from a table in another schema is refused before anything runs** (`not_implemented`). The
+  comparison made it in its scratch schema as a child of the real table, and the plan then created an ordinary table.
 - **`apply` says why it stopped when the login may not create the history table either.** A login that cannot read the
   target completely was answered `CREATE TABLE permission denied` — the failure row it could not write — instead of the
   comparison's own reason (`SCHEMORPH008`).

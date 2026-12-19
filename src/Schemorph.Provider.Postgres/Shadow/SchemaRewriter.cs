@@ -89,6 +89,7 @@ internal static class SchemaRewriter
                     parsed.Error?.CursorPos ?? 0);
             }
             ValidatePrimaryTargetSchema(parsed.Value, sourceSchema);
+            RefuseParentsElsewhere(parsed.Value, sourceSchema);
             Walk(parsed.Value, sourceSchema, shadowSchema, queryBody: false, routinesInShadow);
             combined.Version = parsed.Value.Version;
             combined.Stmts.AddRange(parsed.Value.Stmts);
@@ -222,12 +223,21 @@ internal static class SchemaRewriter
         var done = new HashSet<string>(StringComparer.Ordinal);
         var cycleClosing = new List<(RawStmt Create, string Target)>();
 
+        // A partition can only be created after its parent, so a key that points at a partition is never what decides
+        // an order: those are added after all the tables, and no cycle can be left that only a partition could break.
+        var partitions = creates.Where(s => PartitionedParents(s).Any())
+            .Select(s => s.Stmt.CreateStmt.Relation.Relname).ToHashSet(StringComparer.Ordinal);
+        var late = creates
+            .SelectMany(s => InlineForeignKeyTargets(s).Where(partitions.Contains).Distinct().ToList()
+                .SelectMany(target => ExtractForeignKeys(s.Stmt.CreateStmt, target)))
+            .ToList();
+
         void Visit(RawStmt statement)
         {
             var name = statement.Stmt.CreateStmt.Relation.Relname;
             if (done.Contains(name)) return;
             visiting.Add(name);
-            foreach (var referenced in InlineForeignKeyTargets(statement))
+            foreach (var referenced in PartitionedParents(statement).Concat(InlineForeignKeyTargets(statement)))
             {
                 if (referenced == name || !byName.TryGetValue(referenced, out var dependency)) continue;
                 if (visiting.Contains(referenced))
@@ -248,7 +258,8 @@ internal static class SchemaRewriter
         // everything else keeps its place.
         var queue = new Queue<RawStmt>(sorted);
         var result = statements.Select(s => s.Stmt?.CreateStmt is null ? s : queue.Dequeue()).ToList();
-        if (cycleClosing.Count == 0) return result;
+        result.AddRange(late);
+        if (cycleClosing.Count == 0) return result.OrderBy(OrderClass).ToList();
 
         foreach (var (create, target) in cycleClosing)
             result.AddRange(ExtractForeignKeys(create.Stmt.CreateStmt, target));
@@ -301,6 +312,33 @@ internal static class SchemaRewriter
         alter.Cmds[0].AlterTableCmd.Def = new Node { Constraint = key };
         return template;
     }
+
+    /// <summary>
+    /// A table whose parent is in another schema would be created in the shadow as a child of the real parent: while the
+    /// comparison runs, a partitioned parent routes rows into the shadow's partition, and they go when the shadow is
+    /// dropped. Refused before anything is executed.
+    /// </summary>
+    private static void RefuseParentsElsewhere(ParseResult parsed, string sourceSchema)
+    {
+        foreach (var statement in parsed.Stmts)
+        {
+            if (statement.Stmt?.CreateStmt is not { } create) continue;
+            var elsewhere = create.InhRelations.Select(parent => parent.RangeVar)
+                .FirstOrDefault(parent => parent.Schemaname.Length > 0 && parent.Schemaname != sourceSchema);
+            if (elsewhere is null) continue;
+
+            var child = DesiredStateRenderer.Quote(create.Relation.Relname);
+            var parentName = $"{DesiredStateRenderer.Quote(elsewhere.Schemaname)}.{DesiredStateRenderer.Quote(elsewhere.Relname)}";
+            throw PostgresProvider.Unsupported(create.Partbound is null
+                ? $"a table that inherits from a table in another schema ({child} from {parentName})"
+                : $"a partition whose parent is in another schema ({child} of {parentName})");
+        }
+    }
+
+    private static IEnumerable<string> PartitionedParents(RawStmt statement)
+        => statement.Stmt.CreateStmt is { Partbound: not null } create
+            ? create.InhRelations.Select(parent => parent.RangeVar.Relname)
+            : [];
 
     private static IEnumerable<string> InlineForeignKeyTargets(RawStmt statement)
         => CollectForeignKeyTables(statement).Distinct(StringComparer.Ordinal);

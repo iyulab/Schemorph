@@ -52,9 +52,9 @@ internal static class CatalogReader
                 cancellationToken, resolvedAlsoIn is null ? [schema] : [schema, resolvedAlsoIn]);
         }
 
-        await RefusePartitionedTablesAsync(connection, schema, cancellationToken);
-
+        var partitioning = await ReadPartitioningAsync(connection, schema, cancellationToken);
         var columns = await ReadColumnsAsync(connection, schema, cancellationToken);
+        if (partitioning.Count > 0) await ReadPartitionColumnsAsync(connection, schema, columns, cancellationToken);
         var constraints = await ReadConstraintsAsync(connection, schema, cancellationToken);
         var indexes = await ReadIndexesAsync(
             connection, schema, normalizeSameSchemaReferences, cancellationToken);
@@ -65,6 +65,7 @@ internal static class CatalogReader
         var tableNames = columns.Keys
             .Union(constraints.Keys, StringComparer.Ordinal)
             .Union(indexes.Keys, StringComparer.Ordinal)
+            .Union(partitioning.Keys, StringComparer.Ordinal)
             .Where(n => !Schemorph.Core.Ledger.LedgerObjects.IsLedgerObject(n))
             .OrderBy(n => n, StringComparer.Ordinal);
 
@@ -74,30 +75,89 @@ internal static class CatalogReader
                 name,
                 columns.TryGetValue(name, out var c) ? c : [],
                 constraints.TryGetValue(name, out var k) ? k : [],
-                indexes.TryGetValue(name, out var i) ? i : []))
+                indexes.TryGetValue(name, out var i) ? i : [])
+            {
+                PartitionKey = partitioning.GetValueOrDefault(name).Key,
+                PartitionOf = partitioning.GetValueOrDefault(name).Of,
+            })
             .ToList();
     }
 
-    // Every read below takes ordinary tables (relkind 'r'). A partitioned table ('p') would be invisible and each of
-    // its partitions ('r', relispartition) would read as a standalone table: inspect writes the partition without its
-    // parent, and a comparison plans the partition holding the rows as a table to drop. Refused until it is compared.
-    private const string PartitionedSql = """
-        SELECT string_agg(quote_ident(c.relname), ', ' ORDER BY c.relname)
+    // The partitioned tables and the partitions of the schema. A foreign table can be a partition too, and a partition
+    // can live in another schema than its parent; neither can be written as a file of this schema.
+    private const string PartitioningSql = """
+        SELECT c.relname,
+               CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END,
+               parent.relname,
+               pg_get_expr(c.relpartbound, c.oid),
+               c.relkind = 'f' OR parent.relnamespace <> c.relnamespace
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = @schema AND (c.relkind = 'p' OR (c.relkind = 'r' AND c.relispartition))
+        LEFT JOIN pg_inherits i ON i.inhrelid = c.oid AND c.relispartition
+        LEFT JOIN pg_class parent ON parent.oid = i.inhparent
+        WHERE n.nspname = @schema AND (c.relkind = 'p' OR c.relispartition AND c.relkind IN ('r', 'f'))
+        ORDER BY c.relname
         """;
 
-    private static async Task RefusePartitionedTablesAsync(
+    private static async Task<Dictionary<string, (string? Key, PostgresPartition? Of)>> ReadPartitioningAsync(
         NpgsqlConnection connection, string schema, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(PartitionedSql, connection);
-        command.Parameters.AddWithValue("schema", schema);
-        if (await command.ExecuteScalarAsync(cancellationToken) is string tables)
+        var result = new Dictionary<string, (string?, PostgresPartition?)>(StringComparer.Ordinal);
+        var outside = new List<string>();
+        await foreach (var row in QueryAsync(connection, PartitioningSql, schema, cancellationToken))
         {
-            throw PostgresProvider.Unsupported(
-                $"declarative partitioning — schema {schema} holds partitioned tables or partitions ({tables}), " +
-                "which are not read or compared yet");
+            var name = row.GetString(0);
+            if (!row.IsDBNull(4) && row.GetBoolean(4)) outside.Add(DesiredStateRenderer.Quote(name));
+            result[name] = (row.IsDBNull(1) ? null : row.GetString(1),
+                row.IsDBNull(2) ? null : new PostgresPartition(row.GetString(2), row.GetString(3)));
+        }
+        return outside.Count == 0
+            ? result
+            : throw PostgresProvider.Unsupported(
+                $"a partition that is a foreign table or whose parent is in another schema ({string.Join(", ", outside)} in schema {schema})");
+    }
+
+    // What a partition's columns say differently from its parent's. Everything else about them is the parent's: they
+    // cannot be added, dropped, renamed or retyped on the partition. A default the parent has and the partition does not
+    // is an explicit NULL, which is how a file says it. Identity is inherited since PostgreSQL 17; before that a
+    // partition could be given one of its own, which no CREATE TABLE ... PARTITION OF can declare.
+    private const string PartitionColumnsSql = """
+        SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
+               a.attnotnull AND NOT pa.attnotnull,
+               CASE WHEN own.expression IS DISTINCT FROM inherited.expression THEN coalesce(own.expression, 'NULL') END,
+               a.attgenerated,
+               a.attidentity <> '' AND current_setting('server_version_num')::integer < 170000
+        FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_inherits i ON i.inhrelid = c.oid
+        JOIN pg_attribute pa ON pa.attrelid = i.inhparent AND pa.attname = a.attname
+        LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        LEFT JOIN pg_attrdef pd ON pd.adrelid = pa.attrelid AND pd.adnum = pa.attnum
+        CROSS JOIN LATERAL (SELECT pg_get_expr(d.adbin, d.adrelid) AS expression) own
+        CROSS JOIN LATERAL (SELECT pg_get_expr(pd.adbin, pd.adrelid) AS expression) inherited
+        WHERE n.nspname = @schema AND c.relispartition AND a.attnum > 0 AND NOT a.attisdropped
+          AND (a.attnotnull AND NOT pa.attnotnull OR own.expression IS DISTINCT FROM inherited.expression
+               OR a.attidentity <> '' AND current_setting('server_version_num')::integer < 170000)
+        ORDER BY c.relname, a.attnum
+        """;
+
+    private static async Task ReadPartitionColumnsAsync(
+        NpgsqlConnection connection, string schema, Dictionary<string, List<PostgresColumn>> columns,
+        CancellationToken cancellationToken)
+    {
+        await foreach (var row in QueryAsync(connection, PartitionColumnsSql, schema, cancellationToken))
+        {
+            if (row.GetBoolean(6))
+            {
+                throw PostgresProvider.Unsupported(
+                    $"an identity column of a partition's own ({row.GetString(0)}.{row.GetString(1)})");
+            }
+            var (defaultExpression, generationExpression, kind) =
+                RouteExpression(row.GetChar(5), row.IsDBNull(4) ? null : row.GetString(4));
+            Bucket(columns, row.GetString(0)).Add(new PostgresColumn(
+                row.GetString(1), row.GetString(2), row.GetBoolean(3), defaultExpression,
+                GeneratedAs: generationExpression, GeneratedKind: kind));
         }
     }
 
@@ -127,7 +187,7 @@ internal static class CatalogReader
              AND dep.classid = 'pg_class'::regclass AND dep.refclassid = 'pg_class'::regclass
              AND dep.refobjid = a.attrelid AND dep.refobjsubid = a.attnum AND dep.deptype = 'i'
         LEFT JOIN pg_sequence s ON s.seqrelid = dep.objid
-        WHERE n.nspname = @schema AND c.relkind = 'r'
+        WHERE n.nspname = @schema AND c.relkind IN ('r', 'p') AND NOT c.relispartition
           AND a.attnum > 0 AND NOT a.attisdropped
         ORDER BY c.relname, a.attnum
         """;
@@ -140,6 +200,9 @@ internal static class CatalogReader
     // pg_get_indexdef itself renders them (quote_ident is the function it uses),
     // which is what lets comparison mode cut that one qualifier out of the
     // definition without guessing at quoting or parsing the statement.
+    //
+    // An index the engine made for a partition because its parent has one is attached to the parent's
+    // (pg_inherits) and belongs to it.
     private const string IndexesSql = """
         SELECT c.relname, i.relname, pg_get_indexdef(i.oid),
                quote_ident(n.nspname) || '.' || quote_ident(c.relname),
@@ -149,8 +212,9 @@ internal static class CatalogReader
         JOIN pg_class c ON c.oid = x.indrelid
         JOIN pg_class i ON i.oid = x.indexrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = @schema AND c.relkind = 'r'
+        WHERE n.nspname = @schema AND c.relkind IN ('r', 'p')
           AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = i.oid)
+          AND NOT EXISTS (SELECT 1 FROM pg_inherits attached WHERE attached.inhrelid = i.oid)
         ORDER BY c.relname, i.relname
         """;
 
@@ -158,12 +222,17 @@ internal static class CatalogReader
     // PostgresColumn carries. Before PostgreSQL 18 a table's NOT NULL had no pg_constraint row; since 18 it
     // has one (contype 'n', conrelid set) next to the flag, so reading every row would hand each NOT NULL
     // column back twice — once on the column and once as a table constraint of its own.
+    //
+    // So are the constraints the engine derived from another one: those a partition got from its parent, and the extra
+    // foreign keys a table that references a partitioned table gets, one per partition (conparentid is set on those,
+    // but not on an inherited CHECK, which only conislocal tells apart).
     internal const string ConstraintsSql = """
         SELECT c.relname, con.conname, pg_get_constraintdef(con.oid)
         FROM pg_constraint con
         JOIN pg_class c ON c.oid = con.conrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = @schema AND c.relkind = 'r' AND con.contype <> 'n'
+        WHERE n.nspname = @schema AND c.relkind IN ('r', 'p') AND con.contype <> 'n'
+          AND con.conparentid = 0 AND (con.conislocal OR NOT c.relispartition)
         ORDER BY c.relname, con.conname
         """;
 
@@ -273,7 +342,7 @@ internal static class CatalogReader
         var result = new Dictionary<string, List<PostgresIndex>>(StringComparer.Ordinal);
         await foreach (var row in QueryAsync(connection, IndexesSql, schema, cancellationToken))
         {
-            var definition = row.GetString(2);
+            var definition = OnEveryPartition(row.GetString(2), row.GetString(3));
             Bucket(result, row.GetString(0)).Add(new PostgresIndex(
                 row.GetString(1),
                 unqualifyTable
@@ -282,6 +351,17 @@ internal static class CatalogReader
                 IsValid: row.GetBoolean(5)));
         }
         return result;
+    }
+
+    /// <summary>
+    /// A partitioned table's index as it is declared. The engine renders it <c>ON ONLY</c>, the form pg_dump needs to
+    /// attach the partitions' indexes one by one; run as it is, that makes an index no partition has.
+    /// </summary>
+    internal static string OnEveryPartition(string definition, string qualifiedTable)
+    {
+        var only = $" ON ONLY {qualifiedTable} ";
+        var at = definition.IndexOf(only, StringComparison.Ordinal);
+        return at < 0 ? definition : $"{definition[..at]} ON {qualifiedTable} {definition[(at + only.Length)..]}";
     }
 
     /// <summary>

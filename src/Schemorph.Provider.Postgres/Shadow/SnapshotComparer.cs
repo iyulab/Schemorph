@@ -32,7 +32,8 @@ internal static class SnapshotComparer
                 continue;
             }
 
-            if (!ColumnsEqual(want, have) || !ConstraintsEqual(want, have) || !IndexesEqual(want, have))
+            if (want.PartitionKey != have.PartitionKey || want.PartitionOf != have.PartitionOf
+                || !ColumnsEqual(want, have) || !ConstraintsEqual(want, have) || !IndexesEqual(want, have))
             {
                 changes.Add(new RawChange("Change", "Table", want.Name));
             }
