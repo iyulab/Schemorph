@@ -35,12 +35,13 @@ convention as the plan format:
 Independent of the product version and of `planFormatVersion` — a release can change
 one contract without touching the other.
 
-Current version: **`1.1`**.
+Current version: **`1.2`**.
 
 | Version | Change |
 |---|---|
 | `1.0` | Initial documented contract (below) |
 | `1.1` | PostgreSQL writes views, functions, procedures and triggers too (it wrote tables only); a routine name with several overloads gets a file per overload |
+| `1.2` | PostgreSQL: the renderer's own line ends are LF on every system; table files had CRLF when written on Windows |
 
 ## Layout
 
@@ -79,6 +80,8 @@ An already-clean name passes through verbatim.
   PascalCase identifier folds to lower case on re-apply, which does not round-trip).
 - Every statement ends with `;` followed by a newline. No provider-specific batch
   separator (SQL Server's `GO`) appears in Postgres output, or vice versa.
+- On PostgreSQL the line ends the renderer writes are LF, whatever system it runs on; a line end inside a
+  definition the database holds stays as it is there. SQL Server's scripts come from DacFx with the line ends it gives them.
 - Defaults and nullability are rendered verbatim from the catalog — the file is a
   direct transcription, not a normalized or reformatted one.
 - PostgreSQL programmable objects are the engine's own reconstruction, transcribed:

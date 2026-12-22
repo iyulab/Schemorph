@@ -344,7 +344,8 @@ public static class DesiredStateFormat
     // 1.1: PostgreSQL also writes views, functions, procedures and triggers, each as the
     // engine's own reconstruction; a routine name with several overloads gets a file per
     // overload, named {name}({identity arguments}).
-    public const string CurrentVersion = "1.1";
+    // 1.2: PostgreSQL table files end their lines with LF on every system (CRLF on Windows before).
+    public const string CurrentVersion = "1.2";
 }
 
 /// <param name="Session">

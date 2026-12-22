@@ -137,48 +137,48 @@ internal static class DesiredStateRenderer
             {
                 sql.Append(" (\n    ").AppendJoin(",\n    ", table.Columns.Select(RenderPartitionColumn)).Append("\n)");
             }
-            sql.Append(' ').Append(partition.Bound).Append(partitioned).AppendLine(";");
+            sql.Append(' ').Append(partition.Bound).Append(partitioned).Append(";\n");
         }
         else if (table.Columns.Count == 0)
         {
-            sql.Append("CREATE TABLE ").Append(qualified).Append(" ()").Append(partitioned).AppendLine(";");
+            sql.Append("CREATE TABLE ").Append(qualified).Append(" ()").Append(partitioned).Append(";\n");
         }
         else
         {
-            sql.Append("CREATE TABLE ").Append(qualified).AppendLine(" (");
+            sql.Append("CREATE TABLE ").Append(qualified).Append(" (\n");
             for (var i = 0; i < table.Columns.Count; i++)
             {
                 sql.Append("    ").Append(RenderColumn(table.Columns[i]))
-                   .AppendLine(i == table.Columns.Count - 1 ? "" : ",");
+                   .Append(i == table.Columns.Count - 1 ? "\n" : ",\n");
             }
-            sql.Append(')').Append(partitioned).AppendLine(";");
+            sql.Append(')').Append(partitioned).Append(";\n");
         }
 
         foreach (var constraint in table.Constraints)
         {
-            sql.AppendLine()
+            sql.Append('\n')
                .Append("ALTER TABLE ").Append(qualified)
                .Append(" ADD CONSTRAINT ").Append(Quote(constraint.Name)).Append(' ')
-               .Append(constraint.Definition).AppendLine(";");
+               .Append(constraint.Definition).Append(";\n");
         }
 
         foreach (var index in table.Indexes)
         {
-            sql.AppendLine();
+            sql.Append('\n');
             if (!index.IsValid)
             {
                 // The definition alone would read as a good index. It is not one: the engine ignores it.
                 if (table.PartitionKey is null)
                 {
-                    sql.AppendLine("-- This index is INVALID in the database (a failed concurrent build). Applying a")
-                       .AppendLine("-- desired state that declares it rebuilds it.");
+                    sql.Append("-- This index is INVALID in the database (a failed concurrent build). Applying a\n")
+                       .Append("-- desired state that declares it rebuilds it.\n");
                 }
                 else
                 {
-                    sql.AppendLine("-- This index is INVALID in the database: not every partition has it attached.");
+                    sql.Append("-- This index is INVALID in the database: not every partition has it attached.\n");
                 }
             }
-            sql.Append(index.Definition.TrimEnd(';', ' ', '\r', '\n')).AppendLine(";");
+            sql.Append(index.Definition.TrimEnd(';', ' ', '\r', '\n')).Append(";\n");
         }
 
         return sql.ToString();

@@ -17,6 +17,9 @@ change **additively**: consumers must ignore properties they do not know.
 
 ### Changed
 
+- **PostgreSQL: `inspect` writes table files with LF line ends on every system** (desired-state format 1.2). On Windows
+  they had CRLF beside the LF of views and routines, so a byte comparison between two systems reported drift that was
+  not there. Files written on Windows before differ once from the ones written now.
 - Dependencies: DacFx 170.6.60, Npgsql 10.0.4 and ModelContextProtocol 2.5.0.
 
 ## 0.31.0 — 2026-12-19

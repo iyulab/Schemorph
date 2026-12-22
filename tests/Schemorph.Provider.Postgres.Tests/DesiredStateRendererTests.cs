@@ -97,6 +97,24 @@ public class DesiredStateRendererTests
         Assert.Equal(first.Select(f => f.Content), second.Select(f => f.Content));
     }
 
+    /// <summary>Two machines of different systems render the same bytes: no line end is the running system's.</summary>
+    [Fact]
+    public void Every_line_ends_with_a_line_feed_alone()
+    {
+        var invalid = Workspaces() with
+        {
+            Indexes = [new PostgresIndex("ix", "CREATE INDEX ix ON workspaces USING btree (id)", IsValid: false)],
+        };
+
+        foreach (var table in new[] { Workspaces(), invalid, new PostgresTable("public", "bare", [], [], []) })
+        {
+            var sql = DesiredStateRenderer.Render([table])[0].Content;
+
+            Assert.DoesNotContain('\r', sql);
+            Assert.EndsWith(";\n", sql);
+        }
+    }
+
     [Fact]
     public void An_embedded_quote_in_an_identifier_is_doubled()
     {
