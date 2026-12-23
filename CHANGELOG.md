@@ -12,6 +12,11 @@ change **additively**: consumers must ignore properties they do not know.
 - **PostgreSQL: a statement that ran past `Command Timeout` says so.** The error read `Exception while reading from stream`; it now
   names the timeout, how to raise it, and where to see a session that holds a lock.
 
+### Documentation
+
+- `docs/plan-format.md` says how `migrations[].checksum` is computed: line ends count as LF. A checksum taken of the bytes of a
+  file with CRLF line ends does not match it.
+
 ## 0.32.1 — 2026-12-23
 
 ### Fixed
