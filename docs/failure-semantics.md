@@ -234,6 +234,17 @@ is not one transaction (SQL Server) refuses the option with `not_implemented`. W
 the same bound applies to each statement of the [online stage](#the-online-stage-runs-after-the-commit),
 which fails alone and leaves the rest committed.
 
+## A statement that takes long
+
+The statements an apply runs - migrations, pre-stage scripts, re-definitions, schema changes - have no client-side time
+limit: a backfill or an index on a large table takes as long as it takes. `Command Timeout=<seconds>` in the connection
+string sets one, for each statement. A statement that exceeds it fails like any other. The server's own limits, such as
+PostgreSQL's `statement_timeout`, apply as they are set.
+
+On SQL Server the comparison is outside this: DacFx reads the catalog with a limit of 60 seconds for each query, which
+cannot be set. A server slow enough to exceed it fails the comparison with `Execution Timeout Expired`, before anything
+is applied.
+
 ## See also
 
 - [ADR-0004](adr/0004-failure-semantics-and-resume.md) — the decisions behind this, and why resume is convergent re-run rather than a repair command

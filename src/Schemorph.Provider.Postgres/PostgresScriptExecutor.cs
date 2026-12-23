@@ -35,7 +35,7 @@ internal static class PostgresScriptExecutor
         IReadOnlyList<LedgerEntry> ledgerEntries, string? read, CancellationToken cancellationToken)
     {
         var schema = PostgresProvider.TargetSchemaOf(connectionString);
-        await using var connection = new NpgsqlConnection(connectionString);
+        await using var connection = new NpgsqlConnection(PostgresCommandTimeout.ForWork(connectionString));
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 

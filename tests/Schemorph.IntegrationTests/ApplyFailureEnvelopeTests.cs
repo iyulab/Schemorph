@@ -102,6 +102,19 @@ public sealed class ApplyFailureEnvelopeTests : IDisposable
         Assert.Equal(1, _db.Scalar<int>("SELECT COUNT(*) FROM sys.tables WHERE name = 'Orders'"));
     }
 
+    /// <summary>The driver's own limit is 30 seconds — an application's queries, not a data migration.</summary>
+    [SkippableFact]
+    public void A_migration_longer_than_the_drivers_default_limit_completes()
+    {
+        SeedFailingMigration();
+        File.WriteAllText(Path.Combine(MigrationsDir, "V1__broken.sql"), "WAITFOR DELAY '00:00:31';");
+
+        var result = Run($"apply --url \"{_db.Url}\" --desired \"{SchemaDir}\" " +
+                         $"--migrations \"{MigrationsDir}\" --format json");
+
+        Assert.True(result.ExitCode == 0, result.StdErr);
+    }
+
     [SkippableFact]
     public void An_error_without_a_stage_keeps_the_shape_it_always_had()
     {

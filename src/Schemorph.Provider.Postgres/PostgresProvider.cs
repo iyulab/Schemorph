@@ -281,14 +281,14 @@ public sealed class PostgresProvider : IDatabaseProvider
     /// one they vanish at once. The schema (the index definitions leave the table unqualified) and the lock
     /// timeout are therefore set for the session, on this connection only - the pool resets them when the
     /// connection is returned, which a test checks.</item>
-    /// <item>The default 30-second command timeout would cut a build of a large table short. The statement
-    /// gets none; what bounds waiting is the lock timeout, which is the user's to set.</item>
+    /// <item>The default 30-second command timeout would cut a build of a large table short. The connection
+    /// gets none (<see cref="PostgresCommandTimeout"/>); what bounds waiting is the lock timeout, which is the user's to set.</item>
     /// </list>
     /// </remarks>
     public async Task ExecuteOnlineStepAsync(
         string connectionString, OnlineStep step, TimeSpan? lockTimeout = null, CancellationToken cancellationToken = default)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
+        await using var connection = new NpgsqlConnection(PostgresCommandTimeout.ForWork(connectionString));
         await connection.OpenAsync(cancellationToken);
 
         await using (var schema = new NpgsqlCommand(
@@ -304,7 +304,7 @@ public sealed class PostgresProvider : IDatabaseProvider
             await limit.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await using var command = new NpgsqlCommand(step.Sql, connection) { CommandTimeout = 0 };
+        await using var command = new NpgsqlCommand(step.Sql, connection);
         try
         {
             await command.ExecuteNonQueryAsync(cancellationToken);

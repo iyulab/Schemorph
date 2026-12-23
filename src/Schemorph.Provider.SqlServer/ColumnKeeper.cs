@@ -75,7 +75,9 @@ internal static class ColumnKeeper
         try
         {
             new DacServices(connectionString).Extract(
-                dacpacPath, databaseName, "Schemorph", new Version(0, 0, 1), cancellationToken: cancellationToken);
+                dacpacPath, databaseName, "Schemorph", new Version(0, 0, 1),
+                extractOptions: new DacExtractOptions { CommandTimeout = SqlServerCommandTimeout.Seconds(connectionString) },
+                cancellationToken: cancellationToken);
             using var live = new TSqlModel(dacpacPath, DacSchemaModelStorageType.Memory);
 
             var definitions = new Dictionary<string, List<ColumnDefinition>>(StringComparer.OrdinalIgnoreCase);

@@ -38,7 +38,7 @@ internal static class SqlServerErrorHints
     private static readonly IReadOnlyDictionary<int, string> ByNumber = new Dictionary<int, string>
     {
         [-2] = "The statement exceeded the client command timeout — rebuilding a large table (a column type change, " +
-               "a new index) can take longer than the default timeout; raise the timeout in the connection string.",
+               "a new index) can take longer than the connection string's Command Timeout allows; raise it, or leave it out for no limit.",
         [207] = "References a column that does not exist — check the desired state for a typo, or a statement-ordering " +
                 "issue against a column an earlier statement should have added.",
         [208] = "References a table or view that does not exist — check the desired state for a typo, or a " +

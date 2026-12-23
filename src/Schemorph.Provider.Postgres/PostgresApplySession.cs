@@ -36,7 +36,7 @@ internal sealed class PostgresApplySession : IApplySession
     public static async Task<PostgresApplySession> OpenAsync(
         string connectionString, ApplySessionOptions? options, CancellationToken cancellationToken)
     {
-        var connection = new NpgsqlConnection(connectionString);
+        var connection = new NpgsqlConnection(PostgresCommandTimeout.ForWork(connectionString));
         await connection.OpenAsync(cancellationToken);
         var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var session = new PostgresApplySession(connection, transaction, connectionString);

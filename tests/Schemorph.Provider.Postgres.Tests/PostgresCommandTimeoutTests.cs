@@ -1,0 +1,64 @@
+using Npgsql;
+using Schemorph.Core.Operations;
+
+namespace Schemorph.Provider.Postgres.Tests;
+
+/// <summary>
+/// A statement that carries out the plan runs as long as it takes: the driver's 30-second default is not a limit a
+/// migration should meet. The connection string's own <c>Command Timeout</c> is.
+/// </summary>
+public sealed class PostgresCommandTimeoutTests
+{
+    [Theory]
+    [InlineData("Host=h;Database=d", 0)]
+    [InlineData("Host=h;Database=d;Command Timeout=45", 45)]
+    [InlineData("Host=h;Database=d;CommandTimeout=45", 45)]
+    [InlineData("Host=h;Database=d;command timeout=30", 30)]   // written out, even at the driver's default
+    public void Work_has_no_limit_unless_the_connection_string_names_one(string url, int seconds)
+        => Assert.Equal(seconds, new NpgsqlConnectionStringBuilder(PostgresCommandTimeout.ForWork(url)).CommandTimeout);
+
+    [Fact]
+    public void Nothing_else_in_the_connection_string_changes()
+    {
+        var worked = new NpgsqlConnectionStringBuilder(
+            PostgresCommandTimeout.ForWork("Host=h;Port=6000;Database=d;Username=u;Password='p;w';Search Path=app;Pooling=false"));
+
+        Assert.Equal(("h", 6000, "d", "u", "p;w", "app", false),
+            (worked.Host, worked.Port, worked.Database, worked.Username, worked.Password, worked.SearchPath, worked.Pooling));
+    }
+
+    [SkippableFact]
+    public async Task A_migration_longer_than_the_drivers_default_limit_completes()
+    {
+        var result = await ApplyMigrationAsync("SELECT pg_sleep(31);", "");
+        Assert.True(result.Success, string.Join("; ", result.Errors.Select(e => $"{e.Code}: {e.Text}")));
+    }
+
+    [SkippableFact]
+    public async Task A_limit_the_connection_string_names_is_kept()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var result = await ApplyMigrationAsync("SELECT pg_sleep(60);", ";Command Timeout=5");
+        Assert.False(result.Success);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(55), $"{clock.Elapsed}");
+    }
+
+    private static async Task<ApplyOperation.Outcome> ApplyMigrationAsync(string migration, string urlSuffix)
+    {
+        Skip.If(PostgresTestSchema.ServerUrl is null, "SCHEMORPH_PG_TEST_URL is not set; Postgres tests need a live server.");
+
+        await using var live = await PostgresTestSchema.CreateAsync("");
+        var dir = Directory.CreateTempSubdirectory("schemorph-pg-commandtimeout-").FullName;
+        try
+        {
+            var schema = Directory.CreateDirectory(Path.Combine(dir, "schema", "tables")).FullName;
+            var migrations = Directory.CreateDirectory(Path.Combine(dir, "migrations")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(schema, "T.sql"), $"CREATE TABLE \"{live.Name}\".\"T\" (\"Id\" integer NOT NULL);");
+            await File.WriteAllTextAsync(Path.Combine(migrations, "V1__long.sql"), migration);
+            var url = new NpgsqlConnectionStringBuilder(PostgresTestSchema.ServerUrl!) { SearchPath = live.Name }.ConnectionString + urlSuffix;
+            return await ApplyOperation.RunAsync(new PostgresProvider(), new PostgresLedgerStore(),
+                new ApplyOperation.Request(Path.Combine(dir, "schema"), url, MigrationsDir: migrations));
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+    }
+}

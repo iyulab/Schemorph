@@ -190,7 +190,7 @@ public sealed class SqlServerProvider : IDatabaseProvider
     {
         // No session here — this provider declares Partial and never hands one
         // out, so every stage keeps opening its own connection+transaction.
-        await using var connection = new SqlConnection(connectionString);
+        await using var connection = new SqlConnection(SqlServerCommandTimeout.ForWork(connectionString));
         await connection.OpenAsync(cancellationToken);
         await using var transaction = connection.BeginTransaction();
         try
@@ -752,6 +752,7 @@ public sealed class SqlServerProvider : IDatabaseProvider
             var databaseName = new SqlConnectionStringBuilder(request.ConnectionString).InitialCatalog;
             new DacServices(request.ConnectionString).Extract(
                 dacpacPath, databaseName, "Schemorph", new Version(0, 0, 1),
+                extractOptions: new DacExtractOptions { CommandTimeout = SqlServerCommandTimeout.Seconds(request.ConnectionString) },
                 cancellationToken: cancellationToken);
 
             using var model = new TSqlModel(dacpacPath, DacSchemaModelStorageType.Memory);

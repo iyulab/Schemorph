@@ -7,6 +7,15 @@ change **additively**: consumers must ignore properties they do not know.
 
 ## Unreleased
 
+### Fixed
+
+- **`apply` no longer gives up on a statement that takes longer than 30 seconds.** A data migration, a pre-stage script,
+  a re-definition or a PostgreSQL schema change that ran longer — a large backfill, an index on a large table, a wait
+  for a lock — was cut off by the database driver's default limit and rolled back; on PostgreSQL the error said only
+  `Exception while reading from stream`. A re-run stopped at the same place. These statements have no limit now unless
+  the connection string sets `Command Timeout`. What bounds a wait for a lock on PostgreSQL is `--lock-timeout`, as
+  documented. On SQL Server `inspect` had a limit of 60 seconds for each query and follows the same rule now.
+
 ### Added
 
 - **PostgreSQL: `apply --online` builds a partitioned table's index without holding off its writers.** The index of
