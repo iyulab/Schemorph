@@ -1,4 +1,5 @@
 using Npgsql;
+using Schemorph.Core.Errors;
 using Schemorph.Core.Operations;
 
 namespace Schemorph.Provider.Postgres.Tests;
@@ -47,6 +48,37 @@ public sealed class PostgresCommandTimeoutTests
         var result = await ApplyMigrationAsync("SELECT pg_sleep(60);", ";Command Timeout=5");
         Assert.False(result.Success);
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(55), $"{clock.Elapsed}");
+        Assert.Contains("V1__long.sql failed: The statement did not finish within the connection's Command Timeout", result.Errors[0].Text);
+        Assert.Null(result.Engine);   // the engine refused nothing
+    }
+
+    /// <summary>What the driver throws, on a real server: were it to word its timeout another way, the message would be lost again.</summary>
+    [SkippableFact]
+    public async Task A_failure_with_no_stage_of_its_own_says_that_the_command_timeout_ended_it()
+    {
+        Skip.If(PostgresTestSchema.ServerUrl is null, "SCHEMORPH_PG_TEST_URL is not set; Postgres tests need a live server.");
+        await using var connection = new NpgsqlConnection(PostgresTestSchema.ServerUrl + ";Command Timeout=1");
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT pg_sleep(20)", connection);
+        var thrown = await Assert.ThrowsAsync<NpgsqlException>(() => command.ExecuteNonQueryAsync());
+
+        var error = SchemorphError.ForException("apply_failed", new InvalidOperationException("outer", thrown), new PostgresProvider());
+
+        Assert.StartsWith("The statement did not finish within the connection's Command Timeout", error.Message);
+        Assert.Null(error.Engine);
+    }
+
+    [Fact]
+    public async Task A_connection_nobody_answers_keeps_the_drivers_own_words()
+    {
+        using var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        silent.Start();
+        var port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port;
+        await using var connection = new NpgsqlConnection($"Host=127.0.0.1;Port={port};Username=u;Password=p;Database=d;Timeout=1");
+        var thrown = await Assert.ThrowsAsync<NpgsqlException>(() => connection.OpenAsync());
+
+        Assert.IsType<TimeoutException>(thrown.InnerException);
+        Assert.Null(new PostgresProvider().DescribeCommandTimeout(thrown));
     }
 
     private static async Task<ApplyOperation.Outcome> ApplyMigrationAsync(string migration, string urlSuffix)

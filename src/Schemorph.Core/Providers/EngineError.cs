@@ -69,4 +69,18 @@ public static class EngineErrors
         }
         return null;
     }
+
+    /// <summary>
+    /// What went wrong, for a message that names where: the engine error as <see cref="EngineError.Describe"/> puts it, what
+    /// <paramref name="provider"/> says of a statement its driver gave up on, or the exception's own message.
+    /// </summary>
+    public static string TextOf(IDatabaseProvider provider, Exception exception)
+    {
+        if (Find(provider, exception) is { } engine) return engine.Describe();
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (provider.DescribeCommandTimeout(current) is { } timedOut) return timedOut;
+        }
+        return exception.Message;
+    }
 }

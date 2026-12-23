@@ -238,7 +238,8 @@ which fails alone and leaves the rest committed.
 
 The statements an apply runs - migrations, pre-stage scripts, re-definitions, schema changes - have no client-side time
 limit: a backfill or an index on a large table takes as long as it takes. `Command Timeout=<seconds>` in the connection
-string sets one, for each statement. A statement that exceeds it fails like any other. The server's own limits, such as
+string sets one, for each statement. A statement that exceeds it fails like any other, and the message names the timeout; on
+PostgreSQL it was the client that gave up, so the error envelope has no `engine`. The server's own limits, such as
 PostgreSQL's `statement_timeout`, apply as they are set.
 
 On SQL Server the comparison is outside this: DacFx reads the catalog with a limit of 60 seconds for each query, which

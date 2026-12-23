@@ -334,6 +334,18 @@ public sealed class PostgresProvider : IDatabaseProvider
     };
 
     /// <summary>
+    /// Npgsql reports its own command timeout as <c>Exception while reading from stream</c>. A connection that is not
+    /// answered, or a pool with none left, has a timeout inside it too and says what it is.
+    /// </summary>
+    public string? DescribeCommandTimeout(Exception exception)
+        => exception is NpgsqlException { InnerException: TimeoutException } and not PostgresException
+            && exception.Message.StartsWith("Exception while reading", StringComparison.Ordinal)
+            ? "The statement did not finish within the connection's Command Timeout, and the client gave up on it. " +
+              "Raise it in the connection string (Command Timeout=<seconds>, 0 for no limit); without one, reading the catalog " +
+              "and setting up the history ledger have 30 seconds. If the statement was waiting for a lock, pg_stat_activity shows the session holding it."
+            : null;
+
+    /// <summary>
     /// Redefine scripts (P3) carry bare, unqualified object names — the same
     /// single-schema convention <see cref="PostgresTable.Name"/> uses — so unlike
     /// <see cref="ComposeScript"/>'s declarative script, which the caller

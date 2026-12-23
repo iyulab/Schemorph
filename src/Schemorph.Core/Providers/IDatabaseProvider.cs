@@ -219,6 +219,14 @@ public interface IDatabaseProvider
     /// <see cref="EngineErrors.Find"/> is what walks inner exceptions.
     /// </summary>
     EngineError? DescribeEngineError(Exception exception) => null;
+
+    /// <summary>
+    /// What to say in place of <paramref name="exception"/>'s own message when it is this provider's driver giving up on a
+    /// statement that ran past its command timeout, and the driver's words do not say so. No engine raised it, so it has no
+    /// code and is no <see cref="EngineError"/>. Null for anything else. Only the exception itself is judged, as in
+    /// <see cref="DescribeEngineError"/>; <see cref="EngineErrors.TextOf"/> walks inner exceptions.
+    /// </summary>
+    string? DescribeCommandTimeout(Exception exception) => null;
 }
 
 /// <summary>

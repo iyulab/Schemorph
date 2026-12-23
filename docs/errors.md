@@ -92,7 +92,8 @@ These are all of them, in the form `engine.code` gives them:
 
 A SQL Server error relayed by a failed publish is coded and translated by the server's own
 number, and its message is the server's text without the publish's framing. `engine` is
-absent when the failure was not the engine's.
+absent when the failure was not the engine's: a connection nobody answered, or on PostgreSQL a statement
+the client gave up on at its `Command Timeout` (the message says so).
 
 ### A failed `apply`: `stage` and `committed`
 

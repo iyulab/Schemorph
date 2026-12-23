@@ -142,7 +142,8 @@ public sealed class RedefineRunner(IDatabaseProvider provider, ILedgerStore ledg
                 // What already committed is known HERE and nowhere else — a bare
                 // rethrow discards it, and the caller then cannot say what the
                 // database holds. Carry it out with the failure.
-                throw new RedefineExecutionException(obj.ObjectName, redefined.ToList(), ex, EngineErrors.Find(provider, ex));
+                throw new RedefineExecutionException(obj.ObjectName, redefined.ToList(), ex, EngineErrors.Find(provider, ex),
+                    EngineErrors.TextOf(provider, ex));
             }
             redefined.Add(obj.ObjectName);
         }
@@ -399,8 +400,8 @@ public sealed class RedefineException(string message) : Exception(message);
 /// can say so instead of reporting a bare error.
 /// </summary>
 public sealed class RedefineExecutionException(
-    string objectName, IReadOnlyList<string> redefined, Exception inner, EngineError? engine = null)
-    : Exception($"Re-defining {objectName} failed: {engine?.Describe() ?? inner.Message}", inner)
+    string objectName, IReadOnlyList<string> redefined, Exception inner, EngineError? engine = null, string? reason = null)
+    : Exception($"Re-defining {objectName} failed: {reason ?? engine?.Describe() ?? inner.Message}", inner)
 {
     /// <summary>
     /// The engine error behind the failure, as the provider described it — null when

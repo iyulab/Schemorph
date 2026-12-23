@@ -96,7 +96,7 @@ public static class DiffOperation
                     return new DiffResult(null, new[]
                     {
                         new RawMessage("Error", "pre_stage_failed",
-                            $"Pre-stage script {script.FileName} failed against the database: {engine?.Describe() ?? ex.Message}",
+                            $"Pre-stage script {script.FileName} failed against the database: {EngineErrors.TextOf(provider, ex)}",
                             engine?.Info),
                     }, FailureStage.DesiredState);
                 }

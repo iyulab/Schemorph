@@ -5,6 +5,13 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Changed
+
+- **PostgreSQL: a statement that ran past `Command Timeout` says so.** The error read `Exception while reading from stream`; it now
+  names the timeout, how to raise it, and where to see a session that holds a lock.
+
 ## 0.32.1 — 2026-12-23
 
 ### Fixed

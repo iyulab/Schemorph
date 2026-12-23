@@ -557,7 +557,7 @@ public static class ApplyOperation
                 var number = completed.Count + 1;
                 failed = step;
                 failure = (new RawMessage("Error", "online_execution_failed", Redaction.Redact(
-                    $"Online statement {number} of {steps.Count} ({step.ObjectName}) failed: {engine?.Describe() ?? ex.Message} " +
+                    $"Online statement {number} of {steps.Count} ({step.ObjectName}) failed: {EngineErrors.TextOf(provider, ex)} " +
                     "The transactional stages have committed and stay committed" +
                     (completed.Count == 0 ? "" : $", and {completed.Count} online statement(s) before this one completed") +
                     ". Running the same apply again converges.")), engine?.Info);

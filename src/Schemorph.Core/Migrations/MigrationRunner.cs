@@ -166,7 +166,8 @@ public sealed class MigrationRunner(IDatabaseProvider provider, ILedgerStore led
                 // Same reasoning as the redefine stage: the run-once contract
                 // makes "which ones already ran" the operator's first question,
                 // and only this frame knows the answer.
-                throw new MigrationExecutionException(script.FileName, applied.ToList(), ex, EngineErrors.Find(provider, ex), Stage);
+                throw new MigrationExecutionException(script.FileName, applied.ToList(), ex, EngineErrors.Find(provider, ex), Stage,
+                    EngineErrors.TextOf(provider, ex));
             }
             applied.Add(script.FileName);
         }
@@ -214,8 +215,9 @@ public sealed class MigrationException(string message, string? hint = null) : Ex
 /// that had already run.
 /// </summary>
 public sealed class MigrationExecutionException(
-    string fileName, IReadOnlyList<string> applied, Exception inner, EngineError? engine = null, VersionedStage? stage = null)
-    : Exception($"{(stage ?? VersionedStage.Migration).Noun} {fileName} failed: {engine?.Describe() ?? inner.Message}", inner)
+    string fileName, IReadOnlyList<string> applied, Exception inner, EngineError? engine = null, VersionedStage? stage = null,
+    string? reason = null)
+    : Exception($"{(stage ?? VersionedStage.Migration).Noun} {fileName} failed: {reason ?? engine?.Describe() ?? inner.Message}", inner)
 {
     /// <summary>The stage the failed script belongs to.</summary>
     public VersionedStage Stage { get; } = stage ?? VersionedStage.Migration;

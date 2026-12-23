@@ -79,7 +79,7 @@ public sealed record SchemorphError(string Kind, string Code, string Message, st
     private static SchemorphError ForUnclassified(string code, Exception exception, IDatabaseProvider? provider)
     {
         var engine = provider is null ? null : EngineErrors.Find(provider, exception);
-        if (engine is null) return Create(code, exception.Message);
+        if (engine is null) return Create(code, provider is null ? exception.Message : EngineErrors.TextOf(provider, exception));
         var message = engine.Translated ? $"{engine.Code}: {engine.Message}" : engine.Describe();
         return Create(code, message, engine.Hint) with { Engine = engine.Info };
     }
