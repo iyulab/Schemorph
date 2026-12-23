@@ -156,8 +156,15 @@ Not every failure leaves the database in a partial state — most do not touch i
 | `--expect-plan` mismatch | Untouched — the gate runs before execution |
 | The comparison could not read the target | Untouched — apply refuses ([errors.md](errors.md#an-incomplete-comparison-is-a-failure-not-a-partial-answer)) |
 
-The ledger table is created before any of this, so failures are recordable too. It is
-excluded from comparison, so creating it never shows up in a plan.
+The first three leave no trace: the ledger table does not exist yet at that point, so on a
+database Schemorph has not applied to there is no table and no failure row - the error is
+the only record. (One exception on PostgreSQL: a target schema that does not exist is
+created, empty, before the comparison, so a refused `--expect-plan` can leave it behind.)
+A comparison that could not read the target is recorded like a failed publish, as one
+`(publish)` row, when the login may write the ledger.
+
+The ledger table is created once the comparison is done and the gate has passed. It is
+excluded from comparison, so it never shows up in a plan.
 
 ## The online stage runs after the commit
 
@@ -197,7 +204,8 @@ apply converges:
 | the same on one partition of a partitioned table | the indexes of the partitions before it, and the invalid one; the parent has no index yet, or still the old one | keeps the finished ones, builds that one again and goes on |
 | `VALIDATE CONSTRAINT` (rows that violate it) | the constraint, `NOT VALID` | the validation alone |
 | `DROP INDEX CONCURRENTLY`, before a rebuild | no index | builds it |
-| a lock another session holds, with `--lock-timeout` | nothing of that statement | the statement again |
+| a table lock another session holds, with `--lock-timeout` | nothing of that statement | the statement again |
+| `CREATE INDEX CONCURRENTLY` waiting for another session's open transaction that wrote to the table, with `--lock-timeout` | an **invalid** index: the build makes the index first, then waits | drops it and builds it again, concurrently |
 
 Two things about this stage are different from the three above and worth knowing before using it:
 

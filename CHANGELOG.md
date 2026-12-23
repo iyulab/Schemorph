@@ -16,6 +16,9 @@ change **additively**: consumers must ignore properties they do not know.
 
 - `docs/plan-format.md` says how `migrations[].checksum` is computed: line ends count as LF. A checksum taken of the bytes of a
   file with CRLF line ends does not match it.
+- `docs/failure-semantics.md`: a failure before anything runs is not recorded in the history table, which does not exist yet on a
+  first apply (the page said it did). A concurrent index build that hits `--lock-timeout` behind another session's open write leaves
+  an invalid index, not nothing; running the same apply again rebuilds it.
 
 ## 0.32.1 — 2026-12-23
 
