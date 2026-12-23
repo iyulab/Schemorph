@@ -7,6 +7,12 @@ namespace Schemorph.Provider.Postgres.Tests;
 /// A statement that carries out the plan runs as long as it takes: the driver's 30-second default is not a limit a
 /// migration should meet. The connection string's own <c>Command Timeout</c> is.
 /// </summary>
+/// <remarks>
+/// Runs while no other test does. A long statement holds a snapshot, and that reaches every other session of the
+/// database: CREATE INDEX CONCURRENTLY waits for it, past a lock timeout, and an index build still reads the rows
+/// deleted since.
+/// </remarks>
+[Collection(LongStatementCollection.Name)]
 public sealed class PostgresCommandTimeoutTests
 {
     [Theory]
@@ -61,4 +67,10 @@ public sealed class PostgresCommandTimeoutTests
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
     }
+}
+
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class LongStatementCollection
+{
+    public const string Name = "long statement";
 }
