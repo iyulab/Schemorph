@@ -220,6 +220,22 @@ public class PlanFingerprintTests
             PlanFingerprint.Compute(plan));
     }
 
+    // Format 1.6 and 1.9: naming what the plan leaves out is not part of what it runs.
+    [Fact]
+    public void A_plan_that_excludes_a_whole_object_hashes_by_the_formula_from_before_exclusions_were_listed()
+    {
+        const string script = "ALTER TABLE s.T ADD COLUMN a int; DROP TABLE s.Old;";
+        var plan = PlanBuilder.Build(
+            new CompareResult(
+                [new RawChange("Change", "Table", "s.T"), new RawChange("Delete", "Table", "s.Old")], Array.Empty<RawMessage>(), script),
+            allowDestructive: false);
+
+        var excluded = Assert.Single(plan.Excluded);
+        Assert.Equal("s.Old", excluded.ObjectName);
+        Assert.Null(excluded.Statements);
+        Assert.Equal(ContentChecksum.Compute($"{Shape(Assert.Single(plan.Actions))}{Record}{script}"), PlanFingerprint.Compute(plan));
+    }
+
     // "each change's name, type, actions and risk" (docs/plan-format.md): every part of the summary moves the hash alone.
     [Fact]
     public void A_change_of_risk_alone_or_of_operation_alone_moves_the_hash()

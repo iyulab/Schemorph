@@ -137,6 +137,52 @@ public sealed class PostgresOnlineStageTests : IAsyncLifetime
         Assert.Null(again.Online);
     }
 
+    /// <summary>
+    /// docs/plan-format.md, `online[]`: the statements also stand in their object's `changes[].sql`, last and in the same
+    /// order - with every kind of online work on one table (a new index, a replaced one, a CHECK, a FOREIGN KEY), beside
+    /// transactional work on it, and a second table that has its own.
+    /// </summary>
+    [SkippableFact]
+    public async Task Each_objects_online_statements_are_the_end_of_its_sql_in_the_order_they_run()
+    {
+        Skip.If(PostgresTestSchema.ServerUrl is null, "SCHEMORPH_PG_TEST_URL is not set; Postgres tests need a live server.");
+        await ExecuteAsync($"""
+            CREATE TABLE "{_live.Name}"."Owner" ("Id" integer NOT NULL, "Name" text, CONSTRAINT "PK_Owner" PRIMARY KEY ("Id"));
+            CREATE INDEX "IX_Doc_Qty" ON {Doc} ("Qty");
+            CREATE INDEX "IX_Doc_Stale" ON {Doc} ("Qty", "Name");
+            """);
+        await File.WriteAllTextAsync(Path.Combine(_schemaDir, "tables", "schema.sql"), $"""
+            CREATE TABLE "{_live.Name}"."Owner" ("Id" integer NOT NULL, "Name" text, CONSTRAINT "PK_Owner" PRIMARY KEY ("Id"));
+            CREATE INDEX "IX_Owner_Name" ON "{_live.Name}"."Owner" ("Name");
+            CREATE TABLE {Doc} (
+                "Id" integer NOT NULL,
+                "Name" text,
+                "Qty" integer,
+                "Note" text,
+                CONSTRAINT "PK_Doc" PRIMARY KEY ("Id"){CheckConstraint},
+                CONSTRAINT "FK_Doc_Owner" FOREIGN KEY ("Qty") REFERENCES "{_live.Name}"."Owner" ("Id")
+            );
+            CREATE UNIQUE INDEX "IX_Doc_Name" ON {Doc} ("Name");
+            CREATE INDEX "IX_Doc_Qty" ON {Doc} ("Qty" DESC);
+            """);
+
+        var diff = await DiffOperation.RunAsync(_provider, _ledger, _schemaDir, _url, allowDestructive: false, online: true);
+
+        Assert.True(diff.Success, string.Join("; ", diff.Errors.Select(e => $"{e.Code}: {e.Text}")));
+        var plan = diff.Plan!;
+        Assert.Equal(["Doc", "Owner"], plan.Online.Select(o => o.ObjectName).Distinct().Order());
+        Assert.True(plan.Online.Count(o => o.ObjectName == "Doc") >= 4, string.Join("\n", plan.Online.Select(o => o.Sql)));
+        foreach (var steps in plan.Online.GroupBy(o => o.ObjectName))
+        {
+            var sql = Assert.Single(plan.Actions, a => a.ObjectName == steps.Key).Sql!;
+            Assert.EndsWith(string.Join("\n", steps.Select(s => s.Sql)), sql);
+        }
+        var doc = Assert.Single(plan.Actions, a => a.ObjectName == "Doc").Sql!;
+        var transactional = doc[..doc.IndexOf(plan.Online.First(o => o.ObjectName == "Doc").Sql, StringComparison.Ordinal)];
+        Assert.Contains("\"Note\"", transactional);
+        Assert.Contains("IX_Doc_Stale", transactional);
+    }
+
     [SkippableFact]
     public async Task A_migration_in_the_same_apply_runs_before_the_online_stage_builds_its_index()
     {

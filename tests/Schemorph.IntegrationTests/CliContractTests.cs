@@ -237,6 +237,9 @@ public sealed class CliContractTests : IDisposable
         Assert.NotEmpty(diff["migrations"]!.AsArray());
         Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(diff, status), $"status plan differs:\n{status}\n---\n{diff}");
         Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(diff, applied), $"apply plan differs:\n{applied}\n---\n{diff}");
+        // `migrations[].checksum` is "the value the history ledger records".
+        Assert.Equal(db.Scalar<string>("SELECT Checksum FROM dbo.__SchemorphHistory WHERE ObjectName = 'V1__seed.sql'"),
+            diff["migrations"]![0]!["checksum"]!.GetValue<string>());
     }
 
     /// <summary>
@@ -317,7 +320,7 @@ public sealed class CliContractTests : IDisposable
 
     /// <summary>
     /// docs/errors.md, «Warnings never change the exit code»: a desired-state file skipped with a warning
-    /// (SCHEMORPH006, seed DML) against a database that otherwise matches — the plan carries the warning, and both
+    /// (SCHEMORPH005, a deploy script; SCHEMORPH006, seed DML) against a database that otherwise matches — the plan carries the warning, and both
     /// `diff` and `status` still exit 0.
     /// </summary>
     [SkippableFact]
@@ -329,13 +332,18 @@ public sealed class CliContractTests : IDisposable
         File.WriteAllText(Path.Combine(schema, "tables", "dbo.T.sql"), "CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY);\nGO\n");
         Directory.CreateDirectory(Path.Combine(schema, "seed"));
         File.WriteAllText(Path.Combine(schema, "seed", "t.sql"), "INSERT INTO dbo.T (Id) VALUES (1);\n");
+        File.WriteAllText(Path.Combine(schema, "seed", "deploy.sql"), ":r .\\t.sql\n");
 
         var diff = Run($"diff --desired \"{schema}\"", db.Url);
         Assert.Equal(0, diff.ExitCode);
         var plan = JsonDocument.Parse(diff.StdOut).RootElement;
         Assert.Empty(plan.GetProperty("changes").EnumerateArray());
-        Assert.Contains(plan.GetProperty("messages").EnumerateArray(), m =>
-            m.GetProperty("code").GetString() == "SCHEMORPH006" && m.GetProperty("severity").GetString() == "Warning");
+        foreach (var (code, file) in new[] { ("SCHEMORPH005", "deploy.sql"), ("SCHEMORPH006", "t.sql") })
+        {
+            Assert.Contains(plan.GetProperty("messages").EnumerateArray(), m =>
+                m.GetProperty("code").GetString() == code && m.GetProperty("severity").GetString() == "Warning"
+                && m.GetProperty("text").GetString()!.Contains(file));
+        }
 
         Assert.Equal(0, Run($"status --desired \"{schema}\"", db.Url).ExitCode);
     }
@@ -459,6 +467,7 @@ public sealed class CliContractTests : IDisposable
         var plan = JsonDocument.Parse(pending.StdOut).RootElement;
         Assert.True(plan.GetProperty("hasChanges").GetBoolean());
         Assert.False(string.IsNullOrEmpty(plan.GetProperty("planHash").GetString()));
+        Assert.Equal("partial", plan.GetProperty("atomicity").GetString());   // docs/plan-format.md: SQL Server's mode
 
         // Converged → exit 0.
         db.Execute("CREATE TABLE dbo.T (Id INT NOT NULL PRIMARY KEY)");
