@@ -42,6 +42,29 @@ internal sealed class FakeProvider : IDatabaseProvider
         return Task.FromResult(Session);
     }
 
+    /// <summary>Another apply holds the target for as long as this is true.</summary>
+    public bool LockedByAnother { get; set; }
+
+    /// <summary>Whether this provider's lock is held right now, for tests that check what runs under it.</summary>
+    public bool LockHeld { get; private set; }
+
+    public async Task<IAsyncDisposable> AcquireApplyLockAsync(
+        string connectionString, TimeSpan? timeout = null, Action? onWaiting = null, CancellationToken ct = default)
+    {
+        await ApplyLock.WaitAsync(_ => Task.FromResult(!LockedByAnother), timeout, onWaiting, ct);
+        LockHeld = true;
+        return new Release(this);
+    }
+
+    private sealed class Release(FakeProvider owner) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            owner.LockHeld = false;
+            return ValueTask.CompletedTask;
+        }
+    }
+
     public Task ExecuteScriptAsync(string connectionString, string script, IApplySession? session = null, CancellationToken ct = default)
         => ExecuteScriptAsync(connectionString, script, Array.Empty<LedgerEntry>(), session, ct);
 

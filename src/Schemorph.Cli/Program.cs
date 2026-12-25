@@ -157,7 +157,8 @@ switch (verb)
                                           PostgreSQL only; off by default. Gate it with the
                                           planHash of a diff given --online
               --lock-timeout <duration>   fail the apply if a statement waits longer than this
-                                          for a lock another session holds (500ms, 30s, 2m).
+                                          for a lock another session holds (500ms, 30s, 2m),
+                                          or if another apply is not finished by then.
                                           PostgreSQL only; off by default (the server's own
                                           setting applies). A timeout rolls the apply back
               --format json|text          output form (default: text on a terminal,
@@ -260,6 +261,13 @@ async Task<int> RunApply(string[] args, string format)
                     Console.Write(PlanRenderer.ToText(plan));
                     Console.WriteLine();
                 }
+            },
+            onWaiting: () =>
+            {
+                if (format != "json")
+                {
+                    Console.Error.WriteLine("Another apply is working on this database; waiting for it to finish.");
+                }
             });
 
         if (!outcome.Success)
@@ -270,6 +278,9 @@ async Task<int> RunApply(string[] args, string format)
                     Fail(format, "invalid_desired_state",
                         Detail(format, outcome.Errors, "Desired state is invalid."), SeeMessages(format),
                         EngineErrors.FirstIn(outcome.Errors)),
+                ApplyOperation.FailureStage.InProgress =>
+                    Fail(format, "apply_in_progress", outcome.Errors[0].Text,
+                        "Run the same apply again when the other one is done, or give --lock-timeout a longer duration."),
                 ApplyOperation.FailureStage.PlanMismatch =>
                     Fail(format, "plan_mismatch", outcome.Errors[0].Text,
                         "Re-run diff (with the same --migrations and --pre, if this apply runs them), review the new plan, and pass its hash with --expect-plan."),

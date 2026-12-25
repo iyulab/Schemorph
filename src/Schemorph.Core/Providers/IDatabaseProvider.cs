@@ -54,6 +54,16 @@ public interface IDatabaseProvider
     Task<IApplySession?> BeginApplySessionAsync(string connectionString, ApplySessionOptions? options = null, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Takes the lock that lets one apply at a time work on what this connection targets, and holds it until the
+    /// returned value is disposed. The core takes it before it reads the history and keeps it past the last stage:
+    /// which run-once scripts are pending is only true for as long as no other apply can run them. The lock belongs
+    /// to a connection of its own, so it ends with the process if the process dies, and it stops nothing but another
+    /// apply. Waiting goes through <see cref="ApplyLock.WaitAsync"/>, which also says why.
+    /// </summary>
+    Task<IAsyncDisposable> AcquireApplyLockAsync(
+        string connectionString, TimeSpan? timeout = null, Action? onWaiting = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Opens a transaction that is never committed, for a read-only operation that has to plan as of
     /// after something it must not keep: <c>diff</c> runs the pending pre-stage scripts in it, reads
     /// through it (<see cref="CompareRequest.Session"/> and the <c>session</c> parameters below), and

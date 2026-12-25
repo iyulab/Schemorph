@@ -117,6 +117,7 @@ public sealed record SchemorphError(string Kind, string Code, string Message, st
         // commit_failed: every stage ran and only the session's own commit did not confirm.
         ["compare_failed"] = "execution",
         ["apply_failed"] = "execution",
+        ["apply_in_progress"] = "execution",
         ["inspect_failed"] = "execution",
         ["redefine_execution_failed"] = "execution",
         ["migration_execution_failed"] = "execution",

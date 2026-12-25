@@ -151,6 +151,10 @@ public sealed class PostgresProvider : IDatabaseProvider
         return await PostgresApplySession.OpenAsync(connectionString, options, cancellationToken);
     }
 
+    public Task<IAsyncDisposable> AcquireApplyLockAsync(
+        string connectionString, TimeSpan? timeout = null, Action? onWaiting = null, CancellationToken cancellationToken = default)
+        => PostgresApplyLock.AcquireAsync(connectionString, timeout, onWaiting, cancellationToken);
+
     /// <summary>
     /// A transaction that is never committed — the session a <c>diff</c> runs pending pre-stage
     /// scripts in, so its comparison sees them done, and then discards. Unlike

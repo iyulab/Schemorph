@@ -60,9 +60,11 @@ public sealed class MigrationRunner(IDatabaseProvider provider, ILedgerStore led
         }
 
         // 2. Consult the ledger; validate ALL applied checksums before running anything.
-        var appliedEntries = (await ledger.ReadAsync(connectionString, Stage.LedgerKind, cancellationToken))
+        var runs = (await ledger.ReadAsync(connectionString, Stage.LedgerKind, cancellationToken))
             .Where(e => e.Succeeded)
-            .ToDictionary(e => e.ObjectName, e => e, StringComparer.OrdinalIgnoreCase);
+            .GroupBy(e => e.ObjectName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var appliedEntries = runs.ToDictionary(g => g.Key, g => g.Last(), StringComparer.OrdinalIgnoreCase);
 
         foreach (var script in scripts.Where(s => appliedEntries.ContainsKey(s.FileName)))
         {
@@ -81,7 +83,13 @@ public sealed class MigrationRunner(IDatabaseProvider provider, ILedgerStore led
         // 3. Safety lint over what would run (SCHEMORPH1xx band, like the plan
         //    lint): dialect judgment from the provider, codes/wording here.
         //    Applied migrations are history — only pending ones are worth a warning.
-        var warnings = new List<RawMessage>();
+        var warnings = runs
+            .Where(g => g.Count() > 1)
+            .Select(g => new RawMessage("Warning", "SCHEMORPH112",
+                $"{Stage.Noun} {g.Key} is recorded as run {g.Count()} times ({string.Join(", ", g.Select(e => $"{e.AppliedAtUtc:yyyy-MM-dd HH:mm:ss}"))} UTC): " +
+                "applies that overlapped, before one waited for the other, could run it more than once. It is not run again. Check the data it " +
+                $"changed; removing the extra rows from the history table ends this warning."))
+            .ToList();
         foreach (var script in pending)
         {
             var signals = await provider.LintMigrationScriptAsync(script.Text, cancellationToken);

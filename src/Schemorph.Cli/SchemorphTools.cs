@@ -203,7 +203,7 @@ internal sealed class SchemorphTools
         [Description("Optional directory of versioned migration scripts (V####__description.sql)")] string? migrationsDir = null,
         [Description("Optional directory of pre-stage scripts (V####__description.sql) that run once before the declarative stage — a rename the desired state cannot express; the plan is computed as of after the pending ones. Pass the same directory to every verb")] string? preDir = null,
         [Description("Run the online stage: concurrent index builds and constraint validation run after the commit, each statement on its own (not atomic; a failure leaves the earlier stages committed and calling apply again with the same arguments finishes the rest). The expectedPlanHash must come from a schemorph_diff given online=true. PostgreSQL only")] bool online = false,
-        [Description("Optional lock timeout — a whole number with a unit (500ms, 30s, 2m). A statement that waits longer than this for a lock another session holds fails and the whole apply rolls back, nothing applied. PostgreSQL only; omit to keep the server's own setting")] string? lockTimeout = null,
+        [Description("Optional lock timeout — a whole number with a unit (500ms, 30s, 2m). A statement that waits longer than this for a lock another session holds fails and the whole apply rolls back, nothing applied; so does an apply that waits longer than this for another apply to finish. PostgreSQL only; omit to keep the server's own setting")] string? lockTimeout = null,
         CancellationToken cancellationToken = default)
     {
         if (ResolveUrl() is not { } url)
@@ -267,6 +267,7 @@ internal sealed class SchemorphTools
                     {
                         "plan_mismatch" => "Re-run schemorph_diff (with the same migrationsDir and preDir, if this apply runs them), review the new plan, and retry with its planHash.",
                         "invalid_desired_state" => "Fix the desired-state files named in the message.",
+                        "apply_in_progress" => "Call apply again with the same arguments when the other one is done, or pass a longer lockTimeout.",
                         // Publish is transactional — nothing committed — but the
                         // cause is the engine's, so it is not guessed at here: the
                         // message carries the provider's translation when it has one.

@@ -50,6 +50,10 @@ public sealed class SqlServerProvider : IDatabaseProvider
     public Task<IApplySession?> BeginApplySessionAsync(string connectionString, ApplySessionOptions? options = null, CancellationToken cancellationToken = default)
         => Task.FromResult<IApplySession?>(null);
 
+    public Task<IAsyncDisposable> AcquireApplyLockAsync(
+        string connectionString, TimeSpan? timeout = null, Action? onWaiting = null, CancellationToken cancellationToken = default)
+        => SqlServerApplyLock.AcquireAsync(connectionString, timeout, onWaiting, cancellationToken);
+
     public Task<ApplyResult> ApplyAsync(ApplyRequest request, Func<RawChange, ChangeScript?, ChangeInclusion> includeChange, Action<CompareResult>? onChangesComputed = null, IApplySession? session = null, CancellationToken cancellationToken = default)
         => Task.Run(() => Apply(request, includeChange, onChangesComputed, cancellationToken), cancellationToken);
 

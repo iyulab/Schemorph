@@ -43,7 +43,7 @@ public static class ApplyOperation
     /// actually persisted the work — it must be told the attempt, not handed a
     /// false success.
     /// </summary>
-    public enum FailureStage { None, DesiredState, PlanMismatch, PreStage, Publish, Redefine, Migration, Commit, Online }
+    public enum FailureStage { None, DesiredState, InProgress, PlanMismatch, PreStage, Publish, Redefine, Migration, Commit, Online }
 
     /// <summary>
     /// The error code a failed apply is reported under, and the <c>stage</c> label its envelope carries — one
@@ -54,6 +54,7 @@ public static class ApplyOperation
     public static (string Code, string? StageLabel) ErrorFor(FailureStage stage) => stage switch
     {
         FailureStage.DesiredState => ("invalid_desired_state", null),
+        FailureStage.InProgress => ("apply_in_progress", null),
         FailureStage.PlanMismatch => ("plan_mismatch", null),
         FailureStage.PreStage => ("pre_stage_execution_failed", "pre"),
         FailureStage.Redefine => ("redefine_execution_failed", "redefine"),
@@ -136,10 +137,6 @@ public static class ApplyOperation
         public EngineErrorInfo? Engine { get; init; }
     }
 
-    /// <param name="onPlan">
-    /// Fires with the plan after the gate passes, before anything executes —
-    /// surfaces render their preview here.
-    /// </param>
     private sealed class HistoryUnavailableException(string obstacle) : Exception(
         $"Nothing was applied: the login cannot write the history table — {obstacle}. Grant it, or run the apply once with a login "
         + "that may create the table.");
@@ -147,9 +144,14 @@ public static class ApplyOperation
     private static ApplySessionOptions? SessionOptionsOf(Request request)
         => request.LockTimeout is null ? null : new ApplySessionOptions(request.LockTimeout);
 
+    /// <param name="onPlan">
+    /// Fires with the plan after the gate passes, before anything executes —
+    /// surfaces render their preview here.
+    /// </param>
+    /// <param name="onWaiting">Fires once when another apply is working on the target and this one has to wait for it.</param>
     public static async Task<Outcome> RunAsync(
         IDatabaseProvider provider, ILedgerStore ledger, Request request,
-        Action<Plan>? onPlan = null, CancellationToken cancellationToken = default)
+        Action<Plan>? onPlan = null, CancellationToken cancellationToken = default, Action? onWaiting = null)
     {
         // The online stage moves statements out of the apply's transaction (ADR-0009); a provider that
         // cannot plan it is refused before anything is read or touched, as diff refuses it.
@@ -180,6 +182,22 @@ public static class ApplyOperation
         {
             return Failure(FailureStage.DesiredState, programmables.Messages);
         }
+
+        // One apply at a time, from before the history is first read until the last stage is over: every script
+        // judged pending below is judged on a history no other apply can add to in the meantime. An apply that had
+        // to wait plans against what the other one left.
+        IAsyncDisposable applyLock;
+        try
+        {
+            applyLock = await provider.AcquireApplyLockAsync(
+                request.ConnectionString, request.LockTimeout, onWaiting, cancellationToken);
+        }
+        catch (ApplyInProgressException ex)
+        {
+            return Failure(FailureStage.InProgress, new[] { new RawMessage("Error", "apply_in_progress", ex.Message) });
+        }
+        await using var heldLock = applyLock;
+
         // Pending pre-stage scripts, judged before anything executes (invalid inputs throw here, as
         // for migrations). When there are any, they are the apply's first execution, and everything
         // planned after them must see them done — so the session opens here instead of right before

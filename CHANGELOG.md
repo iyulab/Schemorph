@@ -7,6 +7,16 @@ change **additively**: consumers must ignore properties they do not know.
 
 ## Unreleased
 
+### Fixed
+
+- **Two applies on the same database at the same time no longer run a run-once script twice.** Each read the history before
+  the other had recorded anything, so both ran the same pending migration or pre-stage script: an `UPDATE` that multiplies a
+  value multiplied it twice. An apply now holds a lock from before it reads the history until its last stage is over, and a
+  second one waits for it, then plans against what it left. On PostgreSQL `--lock-timeout` bounds the wait
+  (`apply_in_progress`). See `docs/failure-semantics.md`, "Two applies at the same time".
+- **A history that records a script twice no longer stops every later `diff`, `apply` and `status`** with
+  `An item with the same key has already been added`. The script counts as run, and the warning `SCHEMORPH112` names it.
+
 ### Changed
 
 - **PostgreSQL: a statement that ran past `Command Timeout` says so.** The error read `Exception while reading from stream`; it now

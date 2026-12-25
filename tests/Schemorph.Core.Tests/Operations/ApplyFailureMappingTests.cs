@@ -12,6 +12,7 @@ public sealed class ApplyFailureMappingTests
 {
     [Theory]
     [InlineData(ApplyOperation.FailureStage.DesiredState, "invalid_desired_state", null)]
+    [InlineData(ApplyOperation.FailureStage.InProgress, "apply_in_progress", null)]
     [InlineData(ApplyOperation.FailureStage.PlanMismatch, "plan_mismatch", null)]
     [InlineData(ApplyOperation.FailureStage.PreStage, "pre_stage_execution_failed", "pre")]
     [InlineData(ApplyOperation.FailureStage.Publish, "apply_failed", null)]
@@ -41,6 +42,6 @@ public sealed class ApplyFailureMappingTests
         var failures = Enum.GetValues<ApplyOperation.FailureStage>().Where(s => s != ApplyOperation.FailureStage.None);
 
         Assert.All(failures, stage => Assert.Contains(ApplyOperation.ErrorFor(stage).Code, SchemorphError.Codes.Keys));
-        Assert.Equal(8, failures.Count());   // a new stage needs its own row above
+        Assert.Equal(9, failures.Count());   // a new stage needs its own row above
     }
 }

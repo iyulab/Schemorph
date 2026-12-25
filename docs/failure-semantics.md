@@ -222,6 +222,22 @@ A run cancelled while the stage is under way (Ctrl+C, a dropped MCP call) leaves
 committed as they are and writes no ledger rows for them; re-running the same apply plans what is left. A
 migration in the same apply cannot depend on an index the online stage builds - the stage runs after migrations.
 
+## Two applies at the same time
+
+One apply works on a target at a time: a database on SQL Server, a schema on PostgreSQL. An apply takes a lock before it
+reads the history and keeps it until its last stage is over, the online stage included. A second one - an overlapping
+pipeline, several instances of an application that apply as they start - waits, then plans against what the first one left,
+so a migration or a pre-stage script runs once. With `--expect-plan`, the second one fails with `plan_mismatch` if the
+first one changed what there is to do.
+
+It waits for as long as the first one runs, and the CLI says so on stderr in text mode. On PostgreSQL `--lock-timeout`
+bounds this wait too: the second apply then fails with `apply_in_progress`, having applied nothing. The lock is an advisory
+one (`sp_getapplock`, `pg_try_advisory_xact_lock`) on a connection of its own. It stops nothing but another apply, and it
+ends with the process, so an apply that is killed leaves nothing to clean up. `diff` and `status` do not take it.
+
+A version of Schemorph without this lock does not wait for one that has it. While both are in use on one database, do not
+let their applies overlap.
+
 ## A lock another session holds
 
 On PostgreSQL the apply is one transaction, so a statement that needs a lock another session
@@ -237,7 +253,7 @@ re-run as everywhere on this page: find the session holding the lock (`pg_locks`
 
 The option is off by default, which leaves the server's own setting in force (PostgreSQL's is no
 timeout). It bounds the statements of the apply's transaction; the ledger's set-up runs on
-separate connections before that transaction opens and is not covered. A provider whose apply
+separate connections before that transaction opens and is not covered. The wait for [another apply](#two-applies-at-the-same-time) is. A provider whose apply
 is not one transaction (SQL Server) refuses the option with `not_implemented`. With `--online`
 the same bound applies to each statement of the [online stage](#the-online-stage-runs-after-the-commit),
 which fails alone and leaves the rest committed.

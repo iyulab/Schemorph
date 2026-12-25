@@ -23,6 +23,22 @@ public sealed class MigrationRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_script_recorded_twice_counts_as_run_and_is_named()
+    {
+        WriteMigration("V1__double.sql", "UPDATE A;");
+        await Runner.RunAsync(_dir, "conn");
+        _ledger.Entries.Add(_ledger.Entries.Single());
+
+        var plan = await Runner.PlanAsync(_dir, "conn");
+
+        Assert.Empty(plan.Pending);
+        Assert.Equal(1, plan.AppliedCount);
+        var warning = Assert.Single(plan.Warnings);
+        Assert.Equal("SCHEMORPH112", warning.Code);
+        Assert.Contains("V1__double.sql", warning.Text);
+    }
+
+    [Fact]
     public async Task A_pre_stage_runner_records_its_scripts_under_its_own_kind_and_reads_only_those()
     {
         WriteMigration("V1__rename.sql", "RENAME A;");
