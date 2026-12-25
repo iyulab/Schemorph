@@ -47,3 +47,9 @@ Both come from the same fact: the apply has no commit boundary inside it. Giving
 - The plan format gains the online marker (additive) and the error envelope gains the stage `online`.
 - `docs/failure-semantics.md` gains the fourth stage and the statement of what it does and does not guarantee; `docs/limitations.md` replaces the "build it by hand" workaround with the option once it exists.
 - A design that lets an apply end with an invalid index or an unvalidated constraint is only safe because the next run sees it; decision 6 is therefore the gate on the whole feature, not a follow-up.
+
+## Addendum (2026-12-26): SQL Server checks existing rows in this stage
+
+SQL Server stays out of the option (decision 8), but not out of the stage. The engine's publish adds every CHECK and FOREIGN KEY `WITH NOCHECK`, and checks the rows already there only after it has committed. That check was the engine's own, invisible in the plan; when a row broke the rule the apply reported a failed publish although everything had committed, and the comparison - which does not look at whether a constraint is trusted - found nothing left to do.
+
+The check is therefore planned by the provider and listed in `online[]`. Decisions 5 and 6 hold as written: the statement is marked, bound by `planHash`, reported as stage `online` when it fails, and owed by every later plan until it passes. Decision 3 (opt-in) does not apply, because the engine offers no in-transaction form to be the default. A constraint declared `WITH NOCHECK` is left unchecked, and the constraints of a table the plan creates are checked with the publish.

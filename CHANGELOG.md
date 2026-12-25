@@ -5,6 +5,26 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Fixed
+
+- **SQL Server: a rule that existing rows break is no longer forgotten after the apply that failed on it.** The engine adds a CHECK
+  or FOREIGN KEY without checking the rows already there and checks them after its commit. When a row broke the rule, `apply`
+  reported a failed publish although the change had been committed, and from then on `diff`, `apply` and `status` answered that
+  the database matched, with the rows still in it. The check is now a statement of the plan (`online[]`): a failure says
+  what was committed (`online_execution_failed`, stage `online`; it was `apply_failed`), and every later plan lists the check
+  until it passes.
+- **SQL Server: a constraint declared `WITH NOCHECK` is added without checking the rows**, as written. The clause was ignored.
+
+### Changed
+
+- **SQL Server: a declared CHECK or FOREIGN KEY that the database holds unchecked is drift.** A database with such constraints
+  (`is_not_trusted`, left by a bulk load or an earlier failed apply) gets a plan with one check per table after this
+  upgrade. Apply it, or declare the constraint `WITH NOCHECK` to leave the rows alone. `inspect` now writes that clause for a
+  named constraint the database has not checked.
+- **SQL Server: the check runs after redefinitions and migrations**, so a migration in the same apply can correct the rows first.
+
 ## 0.33.0 — 2026-12-25
 
 ### Fixed

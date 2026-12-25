@@ -224,7 +224,8 @@ the engine has no `NOT VALID` form for them; they are added in the transaction o
 version, and `SCHEMORPH110` says which lock they hold), **PRIMARY KEY,
 UNIQUE and EXCLUDE constraints** (no `NOT VALID` form, so they are added in the
 transaction as before), and **SQL Server**, whose online options are a separate decision
-(the option is refused there with `not_implemented`). A migration that needs an index the
+(the option is refused there with `not_implemented`; the check of existing rows against a new CHECK or FOREIGN KEY runs
+in this stage without it - see [failure-semantics.md](failure-semantics.md#the-online-stage-runs-after-the-commit)). A migration that needs an index the
 online stage builds cannot use it in the same apply - migrations run before the stage.
 
 ## A PostgreSQL table cannot be repartitioned by a desired state

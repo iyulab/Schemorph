@@ -188,6 +188,19 @@ public sealed class SqlServerProvider : IDatabaseProvider
             ledgerEntries, cancellationToken);
     }
 
+    /// <inheritdoc/>
+    public Task ExecuteOnlineStepAsync(
+        string connectionString, OnlineStep step, TimeSpan? lockTimeout = null, CancellationToken cancellationToken = default)
+        => ExecuteBatchesAsync(connectionString, [step.Sql], [], cancellationToken);
+
+    private static void ExecuteStatement(string connectionString, string sql)
+    {
+        using var connection = new SqlConnection(SqlServerCommandTimeout.ForWork(connectionString));
+        connection.Open();
+        using var command = new SqlCommand(sql, connection);
+        command.ExecuteNonQuery();
+    }
+
     private static async Task ExecuteBatchesAsync(
         string connectionString, IEnumerable<string> batches,
         IReadOnlyList<Schemorph.Core.Ledger.LedgerEntry> ledgerEntries, CancellationToken cancellationToken)
@@ -243,11 +256,14 @@ public sealed class SqlServerProvider : IDatabaseProvider
 
         var changes = result.Differences.Select(ToRawChange).ToList();
         var (script, changeScripts) = GenerateUpdateScript(result, request.ConnectionString, changes, messages);
+        var validation = ConstraintValidation.Plan(
+            state.ModelFiles.SelectMany(f => f.Batches), script, changes, request.ConnectionString, cancellationToken);
 
-        return new CompareResult(changes, messages, script, changeScripts,
+        return new CompareResult(validation.Changes(changes), messages, validation.Script(script), validation.ChangeScripts(changeScripts),
             TablesWithColumnChanges(result.Differences),
             ExclusionDependencies: ExclusionDependencies(result),
-            WithheldColumnDrops: comparison.Withheld);
+            WithheldColumnDrops: comparison.Withheld,
+            OnlineSteps: validation.Steps);
     }
 
     /// <summary>
@@ -499,8 +515,13 @@ public sealed class SqlServerProvider : IDatabaseProvider
         // equals the one diff advertised. The ledger is not a factor: it is created
         // only after this comparison returns (ApplyOperation), so the target compared
         // here is the pristine schema diff saw.
-        var all = result.Differences.Select(ToRawChange).ToList();
-        var (script, changeScripts) = GenerateUpdateScript(result, request.ConnectionString, all, messages: null);
+        var compared = result.Differences.Select(ToRawChange).ToList();
+        var (script, changeScripts) = GenerateUpdateScript(result, request.ConnectionString, compared, messages: null);
+        var validation = ConstraintValidation.Plan(
+            state.ModelFiles.SelectMany(f => f.Batches), script, compared, request.ConnectionString, cancellationToken);
+        var all = validation.Changes(compared);
+        script = validation.Script(script);
+        changeScripts = validation.ChangeScripts(changeScripts);
         var tablesWithColumnChanges = TablesWithColumnChanges(result.Differences);
 
         // Same attribution the hook announces below, so the gate here and the gate
@@ -550,14 +571,20 @@ public sealed class SqlServerProvider : IDatabaseProvider
             }
         }
         var refusal = ExcludeAll(result, toExclude);
+        var publishes = applied.Count > 0;
+        applied.AddRange(validation.Unreported);
+        // As the plan does (PlanBuilder.Build): what is held out of execution takes its statement with it.
+        var heldOut = excluded.Select(c => c.ObjectName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var steps = validation.Steps.Where(s => !heldOut.Contains(s.ObjectName)).ToList();
 
         onChangesComputed?.Invoke(new CompareResult(all, comparison.Notes, script,
             changeScripts, tablesWithColumnChanges, ExclusionDependencies: dependencies,
-            WithheldColumnDrops: comparison.Withheld));
+            WithheldColumnDrops: comparison.Withheld,
+            OnlineSteps: validation.Steps));
 
-        if (applied.Count == 0)
+        if (!publishes)
         {
-            return new ApplyResult(true, applied, excluded, messages);
+            return new ApplyResult(true, applied, excluded, messages) { OnlineSteps = steps };
         }
         if (refusal is not null)
         {
@@ -588,7 +615,21 @@ public sealed class SqlServerProvider : IDatabaseProvider
             return new ApplyResult(false, applied, excluded, messages) { Engine = engine };
         }
 
-        return new ApplyResult(true, applied, excluded, messages);
+        foreach (var step in validation.OnCreate.Where(s => !heldOut.Contains(s.ObjectName)))
+        {
+            try
+            {
+                ExecuteStatement(request.ConnectionString, step.Sql);
+            }
+            catch (SqlException)
+            {
+                // The publish has committed, so this is not its failure. The online stage runs the statement again
+                // and reports it if it still fails.
+                steps.Add(step);
+            }
+        }
+
+        return new ApplyResult(true, applied, excluded, messages) { OnlineSteps = steps };
     }
 
     /// <summary>
@@ -760,7 +801,8 @@ public sealed class SqlServerProvider : IDatabaseProvider
                 cancellationToken: cancellationToken);
 
             using var model = new TSqlModel(dacpacPath, DacSchemaModelStorageType.Memory);
-            return new InspectResult(RenderDesiredState(model));
+            return new InspectResult(RenderDesiredState(model,
+                ConstraintValidation.ReadUnchecked(request.ConnectionString, cancellationToken)));
         }
         finally
         {
@@ -775,8 +817,14 @@ public sealed class SqlServerProvider : IDatabaseProvider
     // the rendered desired state is reproducible across runs and independent of
     // however the objects were added to the model — see
     // SqlServerDesiredStateDeterminismTests.
-    internal static IReadOnlyList<DesiredStateFile> RenderDesiredState(TSqlModel model)
+    internal static IReadOnlyList<DesiredStateFile> RenderDesiredState(
+        TSqlModel model, IReadOnlyList<ConstraintValidation.Constraint>? uncheckedConstraints = null)
     {
+        // The model does not say which constraints the database never checked against its rows; without the clause the
+        // files would ask for a check the database they describe has not made.
+        var unchecked_ = (uncheckedConstraints ?? []).Where(c => c.Name is not null)
+            .Select(c => $"{c.Schema}.{c.Name}").ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         // Conventional layout (architecture.md): one file per object, grouped by kind.
         var kinds = new (ModelTypeClass Type, string Directory)[]
         {
@@ -806,6 +854,8 @@ public sealed class SqlServerProvider : IDatabaseProvider
                 .FirstOrDefault(r => r.ObjectType == Table.TypeClass);
             if (table is null) continue;
             var key = string.Join(".", table.Name.Parts);
+            if (unchecked_.Contains(FullName(obj)))
+                script = ConstraintValidation.WithNoCheck(script);
             (attachments.TryGetValue(key, out var list) ? list : attachments[key] = new())
                 .Add((FullName(obj), script));
         }
@@ -870,6 +920,9 @@ public sealed class SqlServerProvider : IDatabaseProvider
         options.DropObjectsNotInSource = true;
         // ADR-0004: a mid-stream publish failure must leave the schema untouched.
         options.IncludeTransactionalScripts = true;
+        // DacFx validates the constraints a publish adds after the publish has committed, in statements the
+        // plan cannot see and a failure of which no later comparison finds. ConstraintValidation plans them.
+        options.ScriptNewConstraintValidation = false;
         // Column order is not meaningful state for a declarative SQL-first model:
         // a code-generated CREATE TABLE lists columns in logical order, which
         // rarely matches a live table's physical ordinal after columns were added

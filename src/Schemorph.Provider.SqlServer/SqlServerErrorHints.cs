@@ -49,8 +49,9 @@ internal static class SqlServerErrorHints
                 "first, or add it nullable and tighten it once the data is clean. A computed column cannot be " +
                 "backfilled: its expression gives NULL for an existing row — change the expression or the data, or " +
                 "leave the column nullable.",
-        [547] = "A foreign key or CHECK constraint was added or is being enforced against rows that violate it — " +
-                "fix the data first (or add the constraint WITH NOCHECK and validate it later).",
+        [547] = "A row violates a foreign key or CHECK constraint. When the statement checks a declared constraint, the constraint " +
+                "is in place and holds for new rows already — fix the rows it names and apply again, or add it WITH NOCHECK in the " +
+                "desired state to leave the existing rows unchecked.",
         [1205] = "Chosen as the deadlock victim against concurrent activity on the database — safe to retry.",
         [1222] = "An object is locked by another session and the lock wait timed out — retry once that session releases it.",
         [1505] = DuplicateKey,

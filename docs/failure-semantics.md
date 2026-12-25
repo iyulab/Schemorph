@@ -11,8 +11,8 @@ failed.
 
 They always run in this order, and each has its own failure behaviour. When `--pre` is
 given and pre-stage scripts are pending, they run first (stage 0, below the table). When
-`--online` is given on PostgreSQL, a fourth stage runs after the three have committed
-([below](#the-online-stage-runs-after-the-commit)).
+`--online` is given on PostgreSQL, or a SQL Server plan has existing rows to check against a constraint, a
+fourth stage runs after the three have committed ([below](#the-online-stage-runs-after-the-commit)).
 
 | # | Stage | What it does | If it fails |
 |---|---|---|---|
@@ -182,7 +182,17 @@ exist:
   rows at once, a change that touches no existing row - and validated afterwards by `VALIDATE CONSTRAINT`,
   which scans under a weaker lock. A constraint left `NOT VALID` by an earlier run is validated the same way.
 
-Everything else stays in the transaction: anything on a table the apply creates (it is empty), PRIMARY KEY,
+On **SQL Server** the stage takes no option and holds one kind of statement. The engine's publish adds a CHECK or
+FOREIGN KEY `WITH NOCHECK` - it holds for new rows at once - and the rows already in the table are checked by
+`ALTER TABLE … WITH CHECK CHECK CONSTRAINT …` after the publish has committed; there is no form of the publish
+that does it inside. The statement is one per table and comes last, so a migration in the same apply can correct the rows
+first. A row that breaks the rule fails this statement alone: the change stays, the constraint stays enabled and
+unchecked (`is_not_trusted`), and every later plan lists the check until it passes. A declared constraint left unchecked
+by anything else - a bulk load, a hand-written `NOCHECK` - is listed the same way. To leave the rows
+alone, add the constraint `WITH NOCHECK` in the desired state; `inspect` writes the clause for a named constraint the
+database has not checked. Constraints of a table the plan creates are checked with the publish: the table is empty.
+
+On PostgreSQL everything else stays in the transaction: anything on a table the apply creates (it is empty), PRIMARY KEY,
 UNIQUE and EXCLUDE constraints (they have no `NOT VALID` form), a unique index that a foreign key added by
 the same plan points at (the key needs it to exist when it is added), and the drop of an index the desired
 state no longer declares.
@@ -203,6 +213,7 @@ apply converges:
 | `CREATE INDEX CONCURRENTLY` (duplicate data under a unique index, an interrupted build) | an **invalid** index of the declared definition | drops it and builds it again, concurrently |
 | the same on one partition of a partitioned table | the indexes of the partitions before it, and the invalid one; the parent has no index yet, or still the old one | keeps the finished ones, builds that one again and goes on |
 | `VALIDATE CONSTRAINT` (rows that violate it) | the constraint, `NOT VALID` | the validation alone |
+| `WITH CHECK CHECK CONSTRAINT` (SQL Server, rows that violate it) | the constraint, enabled and not trusted | the check alone |
 | `DROP INDEX CONCURRENTLY`, before a rebuild | no index | builds it |
 | a table lock another session holds, with `--lock-timeout` | nothing of that statement | the statement again |
 | `CREATE INDEX CONCURRENTLY` waiting for another session's open transaction that wrote to the table, with `--lock-timeout` | an **invalid** index: the build makes the index first, then waits | drops it and builds it again, concurrently |
