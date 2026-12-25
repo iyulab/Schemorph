@@ -305,6 +305,25 @@ public sealed class PartitionedTableTests : IAsyncLifetime
         return left;
     }
 
+    /// <summary>
+    /// Deletes and waits until no transaction can still see the rows. A CREATE INDEX that is not CONCURRENTLY evaluates its
+    /// expression for a deleted row that an older transaction may still read, and the tests of the other classes run on
+    /// this database at the same time.
+    /// </summary>
+    private async Task DeleteForEveryoneAsync(string rows)
+    {
+        var deletedBy = await ScalarAsync<string>($"WITH gone AS (DELETE FROM {rows} RETURNING 1) SELECT pg_current_xact_id()::xid::text FROM gone");
+        var older = $"""
+            SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+                AND greatest(age(backend_xmin), age(backend_xid)) >= age('{deletedBy}'::xid)
+            """;
+        for (var i = 0; await ScalarAsync<long>(older) > 0; i++)
+        {
+            Assert.True(i < 600, "a transaction older than the delete stayed open for a minute");
+            await Task.Delay(100);
+        }
+    }
+
     [SkippableFact]
     public async Task An_online_build_that_failed_goes_on_from_the_partitions_that_are_done()
     {
@@ -330,7 +349,7 @@ public sealed class PartitionedTableTests : IAsyncLifetime
     public async Task What_a_failed_online_build_left_goes_when_the_index_is_built_in_the_transaction_or_given_up(bool givenUp)
     {
         await FailsHalfwayAsync();
-        await ExecuteAsync("DELETE FROM \"Part\" WHERE \"Id\" = 2;");
+        await DeleteForEveryoneAsync("\"Part\" WHERE \"Id\" = 2");
         if (givenUp) await EditAsync("Part", $"CREATE INDEX \"IX_New\" ON \"{_live.Name}\".\"Part\" ((100 / \"Keep\"));", "");
 
         await ConvergesAsync(givenUp ? ["Part_2025", "Part_2026", "Part_2027_a", "Part_rest"] : ["Part"]);
