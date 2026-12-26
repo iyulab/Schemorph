@@ -87,12 +87,14 @@ jobs:
       - name: Postgres provider tests against 18
         env:
           SCHEMORPH_PG_TEST_URL: Host=localhost;Port=5433;Username=schemorph_ci;Password=ci;Database=schemorph_ci
+          SCHEMORPH_PG_TEST_SUPERUSER_URL: Host=localhost;Port=5433;Username=postgres;Password=Schemorph_CI_2026;Database=schemorph_ci
         run: dotnet test tests/Schemorph.Provider.Postgres.Tests -c Release
 
       - name: Test
         env:
           SCHEMORPH_TEST_URL: Server=localhost,1433;User ID=sa;Password=Schemorph_CI_2026!;Encrypt=False;TrustServerCertificate=True
           SCHEMORPH_PG_TEST_URL: Host=localhost;Port=5432;Username=schemorph_ci;Password=ci;Database=schemorph_ci
+          SCHEMORPH_PG_TEST_SUPERUSER_URL: Host=localhost;Port=5432;Username=postgres;Password=Schemorph_CI_2026;Database=schemorph_ci
         run: dotnet test -c Release
 
       - name: Pack dotnet tool

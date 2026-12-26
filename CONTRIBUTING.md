@@ -70,7 +70,11 @@ docker exec schemorph-postgres psql -U postgres \
   -c "CREATE ROLE schemorph_local LOGIN PASSWORD '<password>' NOSUPERUSER NOCREATEDB NOCREATEROLE;" \
   -c "CREATE DATABASE schemorph_local OWNER schemorph_local;"
 # SCHEMORPH_PG_TEST_URL=Host=localhost;Port=15432;Username=schemorph_local;Password=<password>;Database=schemorph_local
+# SCHEMORPH_PG_TEST_SUPERUSER_URL=Host=localhost;Port=15432;Username=postgres;Password=<password>;Database=schemorph_local
 ```
+
+`SCHEMORPH_PG_TEST_SUPERUSER_URL` is for the few tests that first need a state only a superuser can make (a foreign key whose
+triggers are off). Only that setup uses it; without it those tests are skipped.
 
 The host port is below 49152 on purpose: Windows reserves blocks of the dynamic range (49152–65535) for
 Hyper-V, and a container published inside a reserved block fails to start with «access permissions».

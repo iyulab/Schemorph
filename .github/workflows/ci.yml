@@ -98,6 +98,7 @@ jobs:
       - name: Postgres provider tests (live)
         env:
           SCHEMORPH_PG_TEST_URL: Host=localhost;Port=5432;Username=schemorph_ci;Password=ci;Database=schemorph_ci
+          SCHEMORPH_PG_TEST_SUPERUSER_URL: Host=localhost;Port=5432;Username=postgres;Password=Schemorph_CI_2026;Database=schemorph_ci
         run: dotnet test tests/Schemorph.Provider.Postgres.Tests -c Release --logger "console;verbosity=normal"
 
       - name: Integration tests
@@ -149,6 +150,7 @@ jobs:
       - name: Postgres provider tests (live, 18)
         env:
           SCHEMORPH_PG_TEST_URL: Host=localhost;Port=5432;Username=schemorph_ci;Password=ci;Database=schemorph_ci
+          SCHEMORPH_PG_TEST_SUPERUSER_URL: Host=localhost;Port=5432;Username=postgres;Password=Schemorph_CI_2026;Database=schemorph_ci
         run: dotnet test tests/Schemorph.Provider.Postgres.Tests -c Release --logger "console;verbosity=normal"
 
       - name: Postgres CLI tests (live, 18)

@@ -36,9 +36,25 @@ public sealed class StateTheTextDoesNotShowTests : IAsyncLifetime
         try { Directory.Delete(_dir, recursive: true); } catch { }
     }
 
-    private void Declare(string file, string sql) => File.WriteAllText(Path.Combine(_dir, file), sql);
+    private void Declare(string file, string sql)
+    {
+        SkipWithoutServer();
+        File.WriteAllText(Path.Combine(_dir, file), sql);
+    }
 
-    private Task RunAsync(string sql) => PostgresTestSchema.ExecuteAsync($"SET search_path TO \"{_live.Name}\"; {sql}");
+    private Task RunAsync(string sql)
+    {
+        SkipWithoutServer();
+        return PostgresTestSchema.ExecuteAsync($"SET search_path TO \"{_live.Name}\"; {sql}");
+    }
+
+    /// <summary>For what only a superuser may do to a table: switch off the triggers that keep a foreign key.</summary>
+    private Task RunAsSuperuserAsync(string sql)
+        => PostgresTestSchema.ExecuteAsSuperuserAsync($"SET search_path TO \"{_live.Name}\"; {sql}");
+
+    // Not in InitializeAsync: a skip raised there fails the test.
+    private static void SkipWithoutServer()
+        => Skip.If(PostgresTestSchema.ServerUrl is null, "SCHEMORPH_PG_TEST_URL is not set; Postgres tests need a live server.");
 
     private async Task<string> ScalarAsync(string sql)
     {
@@ -185,7 +201,7 @@ public sealed class StateTheTextDoesNotShowTests : IAsyncLifetime
     {
         Declare("t.sql", "CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (id int PRIMARY KEY, a_id int CONSTRAINT fk REFERENCES a);");
         await ApplyAsync();
-        await RunAsync("ALTER TABLE b DISABLE TRIGGER ALL; INSERT INTO b VALUES (1, 7)");   // nothing refuses the orphan
+        await RunAsSuperuserAsync("ALTER TABLE b DISABLE TRIGGER ALL; INSERT INTO b VALUES (1, 7)");   // nothing refuses the orphan
 
         Assert.Equal("b", Assert.Single((await CompareAsync()).Changes).ObjectName);
         Assert.Contains("-- Its triggers are disabled", await InspectedAsync(".b.sql"));
@@ -198,7 +214,7 @@ public sealed class StateTheTextDoesNotShowTests : IAsyncLifetime
         await Assert.ThrowsAsync<PostgresException>(() => RunAsync("INSERT INTO b VALUES (1, 7)"));
         await AssertInSyncAsync();
 
-        await RunAsync("ALTER TABLE a DISABLE TRIGGER ALL");   // the other half: a delete of the referenced row
+        await RunAsSuperuserAsync("ALTER TABLE a DISABLE TRIGGER ALL");   // the other half: a delete of the referenced row
         Assert.Equal("b", Assert.Single((await CompareAsync()).Changes).ObjectName);
         await ApplyAsync(online);
         await AssertInSyncAsync();
@@ -213,7 +229,7 @@ public sealed class StateTheTextDoesNotShowTests : IAsyncLifetime
             CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (9);
             """);
         await ApplyAsync();
-        await RunAsync("ALTER TABLE p1 DISABLE TRIGGER ALL");
+        await RunAsSuperuserAsync("ALTER TABLE p1 DISABLE TRIGGER ALL");
         Assert.Equal("p", Assert.Single((await CompareAsync()).Changes).ObjectName);
         await ApplyAsync();
         await Assert.ThrowsAsync<PostgresException>(() => RunAsync("INSERT INTO p VALUES (1, 7)"));

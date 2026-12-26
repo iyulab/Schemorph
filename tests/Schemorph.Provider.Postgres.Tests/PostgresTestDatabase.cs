@@ -64,6 +64,22 @@ public sealed class PostgresTestSchema : IAsyncDisposable
         await Execute(connection, sql);
     }
 
+    /// <summary>
+    /// Sets up a state a DB owner cannot make. The connection is SCHEMORPH_PG_TEST_SUPERUSER_URL — same database, other
+    /// role — or the ordinary one when that role is a superuser. The tool itself never gets it.
+    /// </summary>
+    public static async Task ExecuteAsSuperuserAsync(string sql)
+    {
+        var raw = Environment.GetEnvironmentVariable("SCHEMORPH_PG_TEST_SUPERUSER_URL");
+        await using var connection = new NpgsqlConnection(
+            string.IsNullOrEmpty(raw) ? ServerUrl : new NpgsqlConnectionStringBuilder(raw) { Pooling = false }.ConnectionString);
+        await connection.OpenAsync();
+        await using (var command = new NpgsqlCommand("SELECT current_setting('is_superuser')", connection))
+            Skip.If((string?)await command.ExecuteScalarAsync() != "on",
+                "SCHEMORPH_PG_TEST_URL is not a superuser and SCHEMORPH_PG_TEST_SUPERUSER_URL is not set.");
+        await Execute(connection, sql);
+    }
+
     private static async Task Execute(NpgsqlConnection connection, string sql)
     {
         await using var command = new NpgsqlCommand(sql, connection);
