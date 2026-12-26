@@ -87,7 +87,10 @@ internal static class PostgresProgrammables
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
-            parsedObjects.Add((name, objectType, file.Path, file.Text, deparsed.Value, referenced,
+            var script = stmt.CreateTrigStmt is { Isconstraint: true } constraintTrigger
+                ? DropBefore(constraintTrigger) + deparsed.Value
+                : deparsed.Value;
+            parsedObjects.Add((name, objectType, file.Path, file.Text, script, referenced,
                 CollectCalledNames(stmt).Distinct(StringComparer.Ordinal).ToList()));
         }
 
@@ -171,10 +174,21 @@ internal static class PostgresProgrammables
 
         if (stmt.CreateTrigStmt is { } trig)
         {
-            return ($"{trig.Relation.Relname}.{trig.Trigname}", "DmlTrigger", () => trig.Replace = true, null);
+            return ($"{trig.Relation.Relname}.{trig.Trigname}", "DmlTrigger", () => trig.Replace = !trig.Isconstraint, null);
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The engine has no <c>OR REPLACE</c> for a constraint trigger, so its idempotent form is a drop and a create. Nothing
+    /// can depend on a trigger, and both run in the apply's one transaction.
+    /// </summary>
+    private static string DropBefore(CreateTrigStmt trigger)
+    {
+        var table = DesiredStateRenderer.Quote(trigger.Relation.Relname);
+        if (trigger.Relation.Schemaname.Length > 0) table = $"{DesiredStateRenderer.Quote(trigger.Relation.Schemaname)}.{table}";
+        return $"DROP TRIGGER IF EXISTS {DesiredStateRenderer.Quote(trigger.Trigname)} ON {table};\n";
     }
 
     /// <summary>

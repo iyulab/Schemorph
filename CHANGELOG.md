@@ -5,6 +5,35 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Fixed
+
+- **PostgreSQL: a column's `COLLATE` and a table's `UNLOGGED` are applied and compared.** `apply` reported success and left both out, and
+  `diff` then said that the database matched. **If your files declare either, the first plan after this upgrade changes the
+  column or the table**: a collation change rebuilds the indexes on the column under an exclusive lock, and `SET UNLOGGED` /
+  `SET LOGGED` rewrites the table. A database whose columns or tables have them while the files do not gets the opposite
+  plan; run `inspect` or add the clause to the file to keep them.
+- **PostgreSQL: a declared trigger that was disabled is drift**, on the table or on one partition, and `apply` enables it by
+  defining it again.
+- **PostgreSQL: a declared foreign key whose triggers are disabled is drift** (`ALTER TABLE … DISABLE TRIGGER ALL`, on either table).
+  The engine then accepts rows that break the key while the catalog still calls it valid. `apply` drops and adds the key, which
+  checks the rows; it fails and changes nothing if some break it.
+- **PostgreSQL: a `CREATE CONSTRAINT TRIGGER` file can be applied.** The engine refuses `OR REPLACE` for one, so the apply failed; it
+  is now dropped and created. A constraint trigger is no longer read as a constraint of its table as well.
+
+### Added
+
+- **`SCHEMORPH020`** (warning, PostgreSQL) names what a table file declares and no plan writes: storage parameters, `TABLESPACE`,
+  `OWNER TO`, `REPLICA IDENTITY` and others. They were dropped without a word.
+- `inspect` marks a disabled trigger, and a foreign key whose triggers are disabled, with a comment. Desired-state format `1.3`.
+
+### Changed
+
+- **PostgreSQL: a table file that enables or forces row-level security, or switches a trigger or a rule, is refused**
+  (`not_implemented`). It was accepted and the statement ignored, so the table was open while its file said otherwise. Move the
+  statement to a migration.
+
 ## 0.34.0 — 2026-12-26
 
 ### Fixed

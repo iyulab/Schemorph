@@ -35,6 +35,9 @@ public enum PostgresIdentity
 /// <c>START WITH 100 INCREMENT BY 5</c>) — null when every option is the
 /// engine default, so the common case renders clean.
 /// </param>
+/// <param name="Collation">
+/// The column's collation as the engine names it, when it is not the one its type has by default; null otherwise.
+/// </param>
 /// <param name="GeneratedKind">
 /// Whether a generated column's value is stored on disk or computed when read.
 /// Meaningful only when <paramref name="GeneratedAs"/> is set. A column of the
@@ -50,7 +53,12 @@ public sealed record PostgresColumn(
     string? GeneratedAs = null,
     string? IdentityOptions = null,
     PostgresGeneratedKind GeneratedKind = PostgresGeneratedKind.Stored,
-    bool DefaultIsVolatile = false);
+    bool DefaultIsVolatile = false,
+    string? Collation = null)
+{
+    /// <summary>The type with the collation, the way a column list and <c>ALTER COLUMN … TYPE</c> both write it.</summary>
+    public string TypeClause => Collation is null ? DataType : $"{DataType} COLLATE {Collation}";
+}
 
 /// <summary>How a generated column keeps its value.</summary>
 public enum PostgresGeneratedKind
@@ -65,7 +73,12 @@ public enum PostgresGeneratedKind
 /// From <c>pg_get_constraintdef</c> — the engine's canonical form, e.g.
 /// <c>PRIMARY KEY ("Id")</c>. Emitted verbatim for the same reason.
 /// </param>
-public sealed record PostgresConstraint(string Name, string Definition);
+/// <param name="IsKept">
+/// Whether the engine keeps a foreign key: its triggers fire. <c>DISABLE TRIGGER ALL</c>, on either of its tables, turns
+/// them off and leaves the definition as it was, validated and all. It takes part in equality, so a key that is not kept is
+/// dropped and added again, which reads the rows that came in meanwhile.
+/// </param>
+public sealed record PostgresConstraint(string Name, string Definition, bool IsKept = true);
 
 /// <param name="Definition">
 /// From <c>pg_get_indexdef(oid)</c> — a complete CREATE INDEX statement, taken
@@ -101,6 +114,12 @@ public sealed record PostgresTable(
     IReadOnlyList<PostgresConstraint> Constraints,
     IReadOnlyList<PostgresIndex> Indexes)
 {
+    /// <summary>
+    /// Whether the table is <c>UNLOGGED</c>: emptied by a crash, absent on a replica. A partitioned table holds no rows
+    /// and is never read as one; each partition is or is not.
+    /// </summary>
+    public bool Unlogged { get; init; }
+
     /// <summary>A partitioned table's key as the engine renders it (<c>RANGE (at)</c>); null on any other table.</summary>
     public string? PartitionKey { get; init; }
 

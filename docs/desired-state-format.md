@@ -35,13 +35,14 @@ convention as the plan format:
 Independent of the product version and of `planFormatVersion` — a release can change
 one contract without touching the other.
 
-Current version: **`1.2`**.
+Current version: **`1.3`**.
 
 | Version | Change |
 |---|---|
 | `1.0` | Initial documented contract (below) |
 | `1.1` | PostgreSQL writes views, functions, procedures and triggers too (it wrote tables only); a routine name with several overloads gets a file per overload |
 | `1.2` | PostgreSQL: the renderer's own line ends are LF on every system; table files had CRLF when written on Windows |
+| `1.3` | PostgreSQL tables carry `COLLATE` on a column whose collation is not its type's own, and `UNLOGGED`; a comment marks a disabled trigger and a foreign key whose triggers are disabled |
 
 ## Layout
 
@@ -94,7 +95,8 @@ An already-clean name passes through verbatim.
   name with several overloads gets one file per overload,
   `functions/{schema}.{name}({identity arguments}).sql` (`f(x integer)`).
 - What is never written, because the comparison never treats it as declarable: an
-  extension's members, materialized views, aggregates and window functions.
+  extension's members, materialized views, aggregates and window functions, and the settings listed in
+  [limitations.md](limitations.md#what-a-postgresql-table-file-does-not-carry).
 
 ## Stability
 

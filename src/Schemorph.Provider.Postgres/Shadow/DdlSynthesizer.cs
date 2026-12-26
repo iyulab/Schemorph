@@ -179,6 +179,7 @@ internal static class DdlSynthesizer
         [
             .. constraintDrops,
             .. indexDrops,
+            .. LoggingChanges(targetSchema, desired, liveByName),
             .. detaches,
             .. attaches,
             .. tableCreates,
@@ -193,6 +194,29 @@ internal static class DdlSynthesizer
             .. (IEnumerable<Statement>?)onlineIndexes ?? [],
             .. (IEnumerable<Statement>?)onlineValidations ?? [],
         ], liveByName.Keys.ToHashSet(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The tables that become unlogged, then the ones that become logged. A logged table cannot have a foreign key to an
+    /// unlogged one at any moment, so on the way out the table that holds a key goes first, and on the way back the one it
+    /// points at. The keys the database holds decide: the ones the plan adds come later.
+    /// </summary>
+    private static IEnumerable<Statement> LoggingChanges(
+        string targetSchema, IReadOnlyList<PostgresTable> desired, Dictionary<string, PostgresTable> liveByName)
+    {
+        var left = desired.Where(t => liveByName.TryGetValue(t.Name, out var have) && t.Unlogged != have.Unlogged)
+            .OrderByDescending(t => t.Unlogged).ToList();
+        bool PointsAt(PostgresTable from, PostgresTable to)
+            => from != to && liveByName[from.Name].Constraints.Any(c => IsForeignKey(c) && ReferencedTable(c.Definition) == to.Name);
+
+        while (left.Count > 0)
+        {
+            var next = left.FirstOrDefault(t => !left.Any(other => other.Unlogged == t.Unlogged
+                && (t.Unlogged ? PointsAt(other, t) : PointsAt(t, other)))) ?? left[0];
+            left.Remove(next);
+            yield return new Statement(next.Name,
+                $"ALTER TABLE {Qualified(targetSchema, next.Name)} SET {(next.Unlogged ? "UNLOGGED" : "LOGGED")};") { Holds = Held.Rewrite };
+        }
     }
 
     /// <summary>
@@ -254,6 +278,8 @@ internal static class DdlSynthesizer
     {
         public static readonly HeldWork TypeChange = new(
             "ACCESS EXCLUSIVE", "rewrites the table unless the types are binary-compatible", BlocksReads: true, Online: false);
+        public static readonly HeldWork CollationChange = new(
+            "ACCESS EXCLUSIVE", "rebuilds the indexes that hold the column", BlocksReads: true, Online: false);
         public static readonly HeldWork Rewrite = new("ACCESS EXCLUSIVE", "rewrites the table", BlocksReads: true, Online: false);
         public static readonly HeldWork NotNullScan = new("ACCESS EXCLUSIVE", "scans every row", BlocksReads: true, Online: false);
         public static readonly HeldWork CheckScan = new("ACCESS EXCLUSIVE", "scans every row", BlocksReads: true, Online: true);
@@ -306,7 +332,7 @@ internal static class DdlSynthesizer
                 if (!IsForeignKey(constraint)) continue;
                 var unchanged = haveByName is not null
                     && haveByName.TryGetValue(constraint.Name, out var existing)
-                    && existing.Definition == constraint.Definition;
+                    && existing == constraint;
                 if (unchanged) continue;
                 if (ReferencedTable(constraint.Definition) is { } table) referenced.Add(table);
             }
@@ -415,11 +441,13 @@ internal static class DdlSynthesizer
                 }
             }
 
-            if (column.DataType != existing.DataType)
+            if (column.TypeClause != existing.TypeClause)
             {
+                // The collation goes with the type in one statement; left out, it is the type's default again.
                 // No USING clause: where the engine cannot cast, its own error
                 // is the honest outcome, not a guessed conversion.
-                Add($"ALTER TABLE {qualified} ALTER COLUMN {name} TYPE {column.DataType};", Held.TypeChange);
+                Add($"ALTER TABLE {qualified} ALTER COLUMN {name} TYPE {column.TypeClause};",
+                    column.DataType != existing.DataType ? Held.TypeChange : Held.CollationChange);
             }
             if (column.Default != existing.Default)
             {
@@ -503,7 +531,7 @@ internal static class DdlSynthesizer
         foreach (var constraint in have.Constraints)
         {
             var replaced = wantByName.TryGetValue(constraint.Name, out var target)
-                && target.Definition != constraint.Definition
+                && target != constraint
                 && !AwaitsValidation(target, constraint);
             if (replaced || !wantByName.ContainsKey(constraint.Name))
             {
@@ -515,7 +543,7 @@ internal static class DdlSynthesizer
         foreach (var constraint in want.Constraints)
         {
             var exists = haveByName.TryGetValue(constraint.Name, out var existing);
-            if (exists && existing!.Definition == constraint.Definition) continue;
+            if (exists && existing == constraint) continue;
 
             if (exists && AwaitsValidation(constraint, existing!))
             {
@@ -541,7 +569,7 @@ internal static class DdlSynthesizer
     /// identical, which is how it is recognized without a parser.
     /// </summary>
     private static bool AwaitsValidation(PostgresConstraint wanted, PostgresConstraint live)
-        => live.Definition == wanted.Definition + " NOT VALID";
+        => live.IsKept && live.Definition == wanted.Definition + " NOT VALID";
 
     /// <summary>
     /// Indexes have no ALTER that changes what they index, so a definition
@@ -643,7 +671,7 @@ internal static class DdlSynthesizer
 
     private static string CreateTable(string targetSchema, PostgresTable table)
     {
-        var sql = new StringBuilder("CREATE TABLE ").Append(Qualified(targetSchema, table.Name));
+        var sql = new StringBuilder(table.Unlogged ? "CREATE UNLOGGED TABLE " : "CREATE TABLE ").Append(Qualified(targetSchema, table.Name));
         var partitionBy = table.PartitionKey is null ? "" : $" PARTITION BY {table.PartitionKey}";
         if (table.PartitionOf is { } partition)
         {

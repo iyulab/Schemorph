@@ -59,7 +59,8 @@ internal static class DesiredStateRenderer
         {
             files.Add(new DesiredStateFile(
                 $"triggers/{DesiredStateFile.SafeSegment($"{trigger.Schema}.{trigger.Table}.{trigger.Name}")}.sql",
-                Statement(trigger.Definition)));
+                (trigger.Enabled ? "" : "-- This trigger is disabled in the database. Applying a desired state that declares it enables it.\n")
+                + Statement(trigger.Definition)));
         }
 
         return files;
@@ -84,7 +85,7 @@ internal static class DesiredStateRenderer
     internal static string RenderColumn(PostgresColumn column)
     {
         var sql = new StringBuilder();
-        sql.Append(Quote(column.Name)).Append(' ').Append(column.DataType);
+        sql.Append(Quote(column.Name)).Append(' ').Append(column.TypeClause);
         if (column.NotNull) sql.Append(" NOT NULL");
         if (column.Default is not null) sql.Append(" DEFAULT ").Append(column.Default);
         if (column.GeneratedAs is not null)
@@ -105,7 +106,7 @@ internal static class DesiredStateRenderer
     /// <summary>A partition's column as <c>PARTITION OF</c> lists it: no type, only what differs from the parent's.</summary>
     internal static string RenderPartitionColumn(PostgresColumn column)
     {
-        var type = " " + column.DataType;
+        var type = " " + column.TypeClause;
         var rendered = RenderColumn(column);
         var at = Quote(column.Name).Length;
         return rendered.Remove(at, type.Length);
@@ -127,11 +128,12 @@ internal static class DesiredStateRenderer
     {
         var qualified = $"{Quote(table.Schema)}.{Quote(table.Name)}";
         var sql = new StringBuilder();
+        var createTable = table.Unlogged ? "CREATE UNLOGGED TABLE " : "CREATE TABLE ";
 
         var partitioned = table.PartitionKey is null ? "" : $" PARTITION BY {table.PartitionKey}";
         if (table.PartitionOf is { } partition)
         {
-            sql.Append("CREATE TABLE ").Append(qualified)
+            sql.Append(createTable).Append(qualified)
                .Append(" PARTITION OF ").Append(Quote(table.Schema)).Append('.').Append(Quote(partition.Parent));
             if (table.Columns.Count > 0)
             {
@@ -141,11 +143,11 @@ internal static class DesiredStateRenderer
         }
         else if (table.Columns.Count == 0)
         {
-            sql.Append("CREATE TABLE ").Append(qualified).Append(" ()").Append(partitioned).Append(";\n");
+            sql.Append(createTable).Append(qualified).Append(" ()").Append(partitioned).Append(";\n");
         }
         else
         {
-            sql.Append("CREATE TABLE ").Append(qualified).Append(" (\n");
+            sql.Append(createTable).Append(qualified).Append(" (\n");
             for (var i = 0; i < table.Columns.Count; i++)
             {
                 sql.Append("    ").Append(RenderColumn(table.Columns[i]))
@@ -156,8 +158,13 @@ internal static class DesiredStateRenderer
 
         foreach (var constraint in table.Constraints)
         {
-            sql.Append('\n')
-               .Append("ALTER TABLE ").Append(qualified)
+            sql.Append('\n');
+            if (!constraint.IsKept)
+            {
+                sql.Append("-- Its triggers are disabled in the database, so it is not kept. Applying a desired state that\n")
+                   .Append("-- declares it makes it again and checks the rows.\n");
+            }
+            sql.Append("ALTER TABLE ").Append(qualified)
                .Append(" ADD CONSTRAINT ").Append(Quote(constraint.Name)).Append(' ')
                .Append(constraint.Definition).Append(";\n");
         }

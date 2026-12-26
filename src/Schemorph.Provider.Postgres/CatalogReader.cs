@@ -55,6 +55,7 @@ internal static class CatalogReader
         var partitioning = await ReadPartitioningAsync(connection, schema, cancellationToken);
         var columns = await ReadColumnsAsync(connection, schema, cancellationToken);
         if (partitioning.Count > 0) await ReadPartitionColumnsAsync(connection, schema, columns, cancellationToken);
+        var unlogged = await ReadUnloggedAsync(connection, schema, cancellationToken);
         var constraints = await ReadConstraintsAsync(connection, schema, cancellationToken);
         var (indexes, attachedIndexes) = await ReadIndexesAsync(
             connection, schema, normalizeSameSchemaReferences, cancellationToken);
@@ -66,6 +67,7 @@ internal static class CatalogReader
             .Union(constraints.Keys, StringComparer.Ordinal)
             .Union(indexes.Keys, StringComparer.Ordinal)
             .Union(partitioning.Keys, StringComparer.Ordinal)
+            .Union(unlogged, StringComparer.Ordinal)
             .Where(n => !Schemorph.Core.Ledger.LedgerObjects.IsLedgerObject(n))
             .OrderBy(n => n, StringComparer.Ordinal);
 
@@ -77,11 +79,27 @@ internal static class CatalogReader
                 constraints.TryGetValue(name, out var k) ? k : [],
                 indexes.TryGetValue(name, out var i) ? i : [])
             {
+                Unlogged = unlogged.Contains(name),
                 PartitionKey = partitioning.GetValueOrDefault(name).Key,
                 PartitionOf = partitioning.GetValueOrDefault(name).Of,
                 AttachedIndexes = attachedIndexes.TryGetValue(name, out var a) ? a : [],
             })
             .ToList();
+    }
+
+    private const string UnloggedSql = """
+        SELECT c.relname
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = @schema AND c.relkind = 'r' AND c.relpersistence = 'u'
+        """;
+
+    private static async Task<HashSet<string>> ReadUnloggedAsync(
+        NpgsqlConnection connection, string schema, CancellationToken cancellationToken)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        await foreach (var row in QueryAsync(connection, UnloggedSql, schema, cancellationToken)) names.Add(row.GetString(0));
+        return names;
     }
 
     // The partitioned tables and the partitions of the schema. A foreign table can be a partition too, and a partition
@@ -186,8 +204,10 @@ internal static class CatalogReader
                s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle,
                format_type(s.seqtypid, NULL),
                EXISTS (SELECT 1 FROM regexp_matches(d.adbin::text, ':(?:func|opfunc)id ([0-9]+)', 'g') AS m(id)
-                       JOIN pg_proc p ON p.oid = m.id[1]::oid WHERE p.provolatile = 'v')
+                       JOIN pg_proc p ON p.oid = m.id[1]::oid WHERE p.provolatile = 'v'),
+               CASE WHEN a.attcollation <> t.typcollation THEN a.attcollation::regcollation::text END
         FROM pg_attribute a
+        JOIN pg_type t ON t.oid = a.atttypid
         JOIN pg_class c ON c.oid = a.attrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
@@ -235,12 +255,23 @@ internal static class CatalogReader
     // So are the constraints the engine derived from another one: those a partition got from its parent, and the extra
     // foreign keys a table that references a partitioned table gets, one per partition (conparentid is set on those,
     // but not on an inherited CHECK, which only conislocal tells apart).
+    //
+    // A constraint trigger has a row here as well (contype 't'); it is a trigger, read and declared as one.
+    //
+    // The last column says whether a foreign key's triggers fire, those of its parts for partitions included ('R' fires only
+    // while a replica applies what it received).
     internal const string ConstraintsSql = """
-        SELECT c.relname, con.conname, pg_get_constraintdef(con.oid)
+        SELECT c.relname, con.conname, pg_get_constraintdef(con.oid),
+               con.contype <> 'f' OR NOT EXISTS (
+                   WITH RECURSIVE part AS (
+                       SELECT con.oid
+                       UNION ALL
+                       SELECT child.oid FROM pg_constraint child JOIN part ON child.conparentid = part.oid)
+                   SELECT 1 FROM part JOIN pg_trigger t ON t.tgconstraint = part.oid WHERE t.tgenabled IN ('D', 'R'))
         FROM pg_constraint con
         JOIN pg_class c ON c.oid = con.conrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = @schema AND c.relkind IN ('r', 'p') AND con.contype <> 'n'
+        WHERE n.nspname = @schema AND c.relkind IN ('r', 'p') AND con.contype <> 'n' AND con.contype <> 't'
           AND con.conparentid = 0 AND (con.conislocal OR NOT c.relispartition)
         ORDER BY c.relname, con.conname
         """;
@@ -275,7 +306,8 @@ internal static class CatalogReader
                         min: row.GetInt64(9), max: row.GetInt64(10),
                         cache: row.GetInt64(11), cycle: row.GetBoolean(12),
                         sequenceType: row.GetString(13)),
-                DefaultIsVolatile: defaultExpression is not null && row.GetBoolean(14)));
+                DefaultIsVolatile: defaultExpression is not null && row.GetBoolean(14),
+                Collation: row.IsDBNull(15) ? null : row.GetString(15)));
         }
         return result;
     }
@@ -339,7 +371,7 @@ internal static class CatalogReader
         var result = new Dictionary<string, List<PostgresConstraint>>(StringComparer.Ordinal);
         await foreach (var row in QueryAsync(connection, ConstraintsSql, schema, cancellationToken))
         {
-            Bucket(result, row.GetString(0)).Add(new PostgresConstraint(row.GetString(1), row.GetString(2)));
+            Bucket(result, row.GetString(0)).Add(new PostgresConstraint(row.GetString(1), row.GetString(2), row.GetBoolean(3)));
         }
         return result;
     }

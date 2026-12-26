@@ -327,8 +327,8 @@ public enum RedefineReason
     DependencyChanged,
     /// <summary>
     /// Its file is what was last applied, but the object no longer exists in
-    /// the database — dropped by hand, by a CASCADE, by a partial restore. The
-    /// checksum cannot see this; the live catalog can.
+    /// the database — dropped by hand, by a CASCADE, by a partial restore — or is
+    /// switched off there. The checksum cannot see this; the live catalog can.
     /// </summary>
     MissingLive,
 }
@@ -376,7 +376,7 @@ public sealed record PendingRedefine(ProgrammableObjectInfo Object, RedefineReas
         RedefineReason.DependencyChanged =>
             "Its file is unchanged, but a column it depends on is being altered — the object's cached metadata would keep describing the old shape, so it is re-defined idempotently — see sql for the exact statement.",
         RedefineReason.MissingLive =>
-            "Its file is unchanged since the last applied definition, but the object no longer exists in the database; re-created idempotently and recorded — see sql for the exact statement.",
+            "Its file is unchanged since the last applied definition, but the object no longer exists in the database, or is switched off there (a disabled trigger); re-created idempotently and recorded — see sql for the exact statement.",
         _ =>
             "No history in the ledger and the live definition does not match the file; defined idempotently and recorded — see sql for the exact statement.",
     };

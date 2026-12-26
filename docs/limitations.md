@@ -268,11 +268,32 @@ database or in a migration, and bring the files in line.
 - Table inheritance that is not partitioning (`INHERITS`) is refused as well, in a file and in
   the target schema: `not_implemented`, naming the file or the tables.
 
+## What a PostgreSQL table file does not carry
+
+A table's columns (type, collation, nullability, default, identity, generation expression), its constraints, its indexes with
+their storage parameters, its partitioning and whether it is `UNLOGGED` are read, compared and written. The rest of what
+PostgreSQL keeps about a table is not, and `diff` does not report a difference in it:
+
+| Setting | In a table file |
+|---|---|
+| Storage parameters of the table (`WITH (…)`, `SET (…)`), `TABLESPACE`, access method, `STORAGE`, `COMPRESSION`, `STATISTICS`, column options, `CLUSTER ON`, `REPLICA IDENTITY`, `OWNER TO`, the parameters or tablespace of a constraint's index, `UNLOGGED` on a partitioned table | Warning `SCHEMORPH020` names each; the rest of the file is the desired state as usual |
+| `ENABLE` / `FORCE ROW LEVEL SECURITY`, switching a trigger or a rule on or off, `TEMPORARY` | Refused, `not_implemented`: without it the table would let through what the file says it does not |
+| Policies, rules, comments, `GRANT` | Not table statements: a file that contains one is skipped (`SCHEMORPH006`) |
+
+Set them in a migration. Row-level security and its policies are access control, which stays out of the
+declarative model with roles and grants ([ADR-0006](adr/0006-security-principals-out-of-declarative-model.md)). `diff` does not
+tell you that a table lost its policies: check `pg_class.relrowsecurity` and `pg_policy` where you depend on them.
+
+A declared trigger is on, and a declared foreign key is kept. When `ALTER TABLE … DISABLE TRIGGER` turned either off, `apply`
+puts it back: the trigger is defined again, and the foreign key is dropped and added, which checks the rows that came in
+meanwhile. A trigger in the `REPLICA` or `ALWAYS` mode counts as on, and defining it again returns it to the ordinary mode;
+no file can declare those modes.
+
 ## A PostgreSQL function/procedure/trigger that changes shape fails loudly, not gracefully
 
 `CREATE OR REPLACE FUNCTION`/`PROCEDURE`/`TRIGGER` is PostgreSQL's own
-idempotent form, and Schemorph's redefinition of a programmable object is
-exactly that statement, re-run whenever the file's checksum changes
+idempotent form (a `CONSTRAINT TRIGGER` has none, so it is dropped and created), and Schemorph's
+redefinition of a programmable object is exactly that statement, re-run whenever the file's checksum changes
 (`PostgresProgrammablesTests`, `PostgresProgrammablesLoopTests`). The engine itself refuses
 `OR REPLACE` when the new definition is not shape-compatible with the old one
 — a function whose parameter list or return type changed, most commonly — and

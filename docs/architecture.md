@@ -39,7 +39,7 @@ The core consumes the provider's raw comparison and turns it into a Schemorph pl
 
 ### 2. Idempotent re-definition — programmable objects
 
-Procedures, functions, views, and triggers are stored one object per file and applied via `CREATE OR ALTER` (SQL Server 2016+) / `CREATE OR REPLACE` (PostgreSQL). Schemorph tracks a checksum per object file; on `apply`, changed objects are re-applied in dependency order — and so is an object whose file is unchanged but which no longer exists in the database (the checksum compares file and ledger; existence is asked of the live catalog separately).
+Procedures, functions, views, and triggers are stored one object per file and applied via `CREATE OR ALTER` (SQL Server 2016+) / `CREATE OR REPLACE` (PostgreSQL). Schemorph tracks a checksum per object file; on `apply`, changed objects are re-applied in dependency order — and so is an object whose file is unchanged but which no longer exists in the database, or is a trigger switched off there (the checksum compares file and ledger; existence is asked of the live catalog separately).
 
 One function is needed earlier than that: a function a table calls — from a CHECK, a column default, a generated column or an index expression — has to exist when the table statement runs, and the declarative stage runs first. When the database does not hold it yet, the declarative stage creates it right before the calling table's statement, with the declared functions its body calls (on SQL Server the engine does this; on PostgreSQL the plan shows it among that table's statements, created with function bodies unchecked so it may read a table the same plan creates). Re-definition then defines it again from its file as usual.
 

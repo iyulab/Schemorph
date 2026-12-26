@@ -9,7 +9,9 @@ namespace Schemorph.Provider.Postgres;
 /// Names follow <see cref="PostgresProgrammables"/>'s bare-name convention: a view
 /// or routine is its own name, a trigger is <c>table.trigger</c>. A routine is
 /// present when an overload with the file's argument types is — a file declares one
-/// signature, not every overload of its name (<see cref="DeclaredSignatures"/>).
+/// signature, not every overload of its name (<see cref="DeclaredSignatures"/>). A trigger
+/// that is switched off is not held: nothing runs what the file declares, and re-definition
+/// (<c>CREATE OR REPLACE TRIGGER</c>) switches it on, on the partitions too.
 /// </summary>
 internal static class PostgresLiveProgrammables
 {
@@ -20,12 +22,26 @@ internal static class PostgresLiveProgrammables
         WHERE n.nspname = @schema AND c.relkind IN ('v', 'm')
         """;
 
-    private const string TriggersSql = """
+    /// <summary>
+    /// Whether trigger <c>t</c> is on, its copies on partitions included. Only <c>DISABLE TRIGGER</c> counts as off: the
+    /// <c>REPLICA</c> and <c>ALWAYS</c> modes are a replication set-up's choice, and no file can declare them.
+    /// </summary>
+    internal const string TriggerIsOn = """
+        NOT EXISTS (
+            WITH RECURSIVE copy AS (
+                SELECT t.oid, t.tgenabled
+                UNION ALL
+                SELECT child.oid, child.tgenabled FROM pg_trigger child JOIN copy ON child.tgparentid = copy.oid)
+            SELECT 1 FROM copy WHERE copy.tgenabled = 'D')
+        """;
+
+    private const string TriggersSql = $"""
         SELECT c.relname || '.' || t.tgname
         FROM pg_trigger t
         JOIN pg_class c ON c.oid = t.tgrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = @schema AND NOT t.tgisinternal AND t.tgparentid = 0
+          AND {TriggerIsOn}
         """;
 
     public static async Task<IReadOnlyList<ProgrammableObjectInfo>> FilterExistingAsync(

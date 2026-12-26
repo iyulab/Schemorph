@@ -122,6 +122,18 @@ internal sealed class PostgresDesiredState : IDesiredState
 
             if (parsed.Value.Stmts.All(s => IsModelStatement(s.Stmt)))
             {
+                if (parsed.Value.Stmts.Select(s => DeclaredSettings.Refused(s.Stmt)).FirstOrDefault(r => r is not null) is { } refused)
+                {
+                    throw Unsupported($"{refused} ({relative})");
+                }
+                var notCarried = parsed.Value.Stmts.SelectMany(s => DeclaredSettings.NotCarried(s.Stmt))
+                    .Distinct(StringComparer.Ordinal).ToList();
+                if (notCarried.Count > 0)
+                {
+                    warnings.Add(new RawMessage("Warning", "SCHEMORPH020",
+                        $"{relative}: {string.Join(", ", notCarried)} — not compared and not applied; the rest of the file is. " +
+                        "Set it in a migration and take it out of the file."));
+                }
                 modelTexts.Add(text);
             }
             else

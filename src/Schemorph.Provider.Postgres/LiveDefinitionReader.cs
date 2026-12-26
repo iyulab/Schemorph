@@ -15,7 +15,8 @@ internal sealed record PostgresRoutineDefinition(
 
 /// <summary>A trigger as the engine reconstructs it.</summary>
 /// <param name="Definition">The <c>CREATE TRIGGER</c> statement, <c>pg_get_triggerdef</c>'s rendering.</param>
-internal sealed record PostgresTriggerDefinition(string Schema, string Table, string Name, string Definition);
+/// <param name="Enabled">Whether it is on, on its table and on every partition (<see cref="PostgresLiveProgrammables.TriggerIsOn"/>).</param>
+internal sealed record PostgresTriggerDefinition(string Schema, string Table, string Name, string Definition, bool Enabled = true);
 
 internal sealed record PostgresProgrammableDefinitions(
     IReadOnlyList<PostgresViewDefinition> Views,
@@ -52,8 +53,8 @@ internal static class LiveDefinitionReader
         ORDER BY 1, 3
         """;
 
-    private const string TriggersSql = """
-        SELECT c.relname, t.tgname, pg_get_triggerdef(t.oid, true)
+    private const string TriggersSql = $"""
+        SELECT c.relname, t.tgname, pg_get_triggerdef(t.oid, true), {PostgresLiveProgrammables.TriggerIsOn}
         FROM pg_trigger t
         JOIN pg_class c ON c.oid = t.tgrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -87,7 +88,7 @@ internal static class LiveDefinitionReader
         var triggers = new List<PostgresTriggerDefinition>();
         await foreach (var row in RowsAsync(connection, TriggersSql, schema, cancellationToken))
         {
-            triggers.Add(new PostgresTriggerDefinition(schema, row.GetString(0), row.GetString(1), row.GetString(2)));
+            triggers.Add(new PostgresTriggerDefinition(schema, row.GetString(0), row.GetString(1), row.GetString(2), row.GetBoolean(3)));
         }
 
         return new PostgresProgrammableDefinitions(views, routines, triggers);

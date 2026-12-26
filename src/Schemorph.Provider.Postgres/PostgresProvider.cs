@@ -614,7 +614,7 @@ public sealed class PostgresProvider : IDatabaseProvider
             var haveColumn = have.Columns.FirstOrDefault(c => c.Name == read.Column);
             return wantColumn is null
                 || haveColumn is not null
-                   && (wantColumn.DataType != haveColumn.DataType || wantColumn.GeneratedAs != haveColumn.GeneratedAs
+                   && (wantColumn.TypeClause != haveColumn.TypeClause || wantColumn.GeneratedAs != haveColumn.GeneratedAs
                        || wantColumn.GeneratedAs is not null && wantColumn.GeneratedKind != haveColumn.GeneratedKind);
         }
 

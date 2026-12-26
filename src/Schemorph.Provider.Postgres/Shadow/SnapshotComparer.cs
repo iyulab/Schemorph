@@ -37,7 +37,7 @@ internal static class SnapshotComparer
                 continue;
             }
 
-            if (want.PartitionKey != have.PartitionKey || want.PartitionOf != have.PartitionOf
+            if (want.Unlogged != have.Unlogged || want.PartitionKey != have.PartitionKey || want.PartitionOf != have.PartitionOf
                 || !(want.PartitionOf is null || have.PartitionOf is null
                     ? ColumnsEqual(want, have)
                     : PartitionTree.Own(want, tree.Root(want)).SequenceEqual(PartitionTree.Own(have, tree.Root(want))))

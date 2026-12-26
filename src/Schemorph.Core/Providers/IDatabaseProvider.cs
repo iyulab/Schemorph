@@ -176,7 +176,8 @@ public interface IDatabaseProvider
     /// database, so an object dropped since (by hand, by a CASCADE, by a
     /// partial restore) would otherwise stay "applied" forever while
     /// <c>status</c> reports no drift. A provider reports an object only when
-    /// it positively found it; an object it cannot see counts as absent — the
+    /// it positively found it in effect; one it cannot see, or that is switched
+    /// off (a disabled trigger), counts as absent — the
     /// safe fallback is one idempotent redefinition, never a silent "still
     /// there".
     /// </summary>
@@ -363,7 +364,9 @@ public static class DesiredStateFormat
     // engine's own reconstruction; a routine name with several overloads gets a file per
     // overload, named {name}({identity arguments}).
     // 1.2: PostgreSQL table files end their lines with LF on every system (CRLF on Windows before).
-    public const string CurrentVersion = "1.2";
+    // 1.3: PostgreSQL tables carry a column's COLLATE and UNLOGGED; a disabled trigger, and a foreign
+    // key whose triggers are disabled, are marked with a comment.
+    public const string CurrentVersion = "1.3";
 }
 
 /// <param name="Session">
