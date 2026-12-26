@@ -168,6 +168,11 @@ excluded from comparison, so it never shows up in a plan.
 
 ## The online stage runs after the commit
 
+To see beforehand which rows a new CHECK or FOREIGN KEY will stop on, run `diff --check-rows` (MCP: `checkRows`): it counts
+the rows that break each rule, all rules at once, where an apply reports only the first. The counts are of the rows as they
+are now. On SQL Server, and on PostgreSQL with `--online`, a migration in the same apply still runs before the check and can
+correct them; otherwise correct them in an earlier apply or a pre-stage script.
+
 `apply --online` (MCP: `online`; PostgreSQL only) moves the statements that cannot join the apply's
 transaction out of it and runs them afterwards. Two kinds of work move, only for tables that already
 exist:

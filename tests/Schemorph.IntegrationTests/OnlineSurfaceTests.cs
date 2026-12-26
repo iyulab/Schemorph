@@ -168,7 +168,7 @@ public sealed class OnlineSurfaceTests : IDisposable
         var diff = Run($"diff --desired \"{_dir}\" --migrations \"{migrations}\" --online --format json", Url(), "postgres");
         Assert.Equal(2, diff.ExitCode);
         var plan = JsonDocument.Parse(diff.StdOut).RootElement;
-        Assert.Equal("1.12", plan.GetProperty("formatVersion").GetString());
+        Assert.Equal("1.13", plan.GetProperty("formatVersion").GetString());
         var step = plan.GetProperty("online").EnumerateArray().Single();
         Assert.StartsWith("CREATE UNIQUE INDEX CONCURRENTLY", step.GetProperty("sql").GetString());
         var hash = plan.GetProperty("planHash").GetString()!;

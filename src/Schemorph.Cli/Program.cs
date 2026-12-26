@@ -133,6 +133,10 @@ switch (verb)
                                           transactional script and run after the commit,
                                           each on its own (not atomic). PostgreSQL only.
                                           The planHash covers them — pass --online to apply
+              --check-rows                count the rows that break each CHECK and FOREIGN KEY
+                                          the plan adds to a table that already exists, all
+                                          of them at once. Reads those tables in full; the
+                                          counts are not part of the planHash
               --format json|text|sql      output form (default: text on a terminal,
                                           json when stdout is redirected). sql renders
                                           the whole plan as one review document, in
@@ -547,6 +551,7 @@ async Task<int> RunDiff(string[] args, string format)
     }
 
     var online = args.Contains("--online");
+    var checkRows = args.Contains("--check-rows");
 
     try
     {
@@ -554,7 +559,8 @@ async Task<int> RunDiff(string[] args, string format)
         // surface render the same operation; this method only renders and maps errors.
         var (provider, ledger) = ProviderSelection.Current;
         var result = await DiffOperation.RunAsync(
-            provider, ledger, desiredDir, url, allowDestructive, migrationsDir: migrationsDir, preDir: preDir, online: online);
+            provider, ledger, desiredDir, url, allowDestructive, migrationsDir: migrationsDir, preDir: preDir, online: online,
+            checkRows: checkRows);
 
         if (!result.Success)
         {

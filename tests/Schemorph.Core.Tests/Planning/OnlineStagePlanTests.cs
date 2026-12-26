@@ -81,7 +81,7 @@ public class OnlineStagePlanTests
         Assert.Equal("orders", online[0].GetProperty("objectName").GetString());
         Assert.Equal(Build.Sql, online[0].GetProperty("sql").GetString());
         Assert.Equal(Validate.Sql, online[1].GetProperty("sql").GetString());
-        Assert.Equal("1.12", doc.RootElement.GetProperty("formatVersion").GetString());
+        Assert.Equal("1.13", doc.RootElement.GetProperty("formatVersion").GetString());
     }
 
     [Fact]

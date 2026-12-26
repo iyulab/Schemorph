@@ -135,6 +135,30 @@ public sealed class ConstraintValidationTests : IDisposable
         Assert.Equal(0, Unchecked());
     }
 
+    [SkippableFact]
+    public async Task The_rows_that_break_each_added_rule_are_counted_before_the_apply()
+    {
+        Tables("");
+        await ApplyCleanlyAsync();
+        _db.Execute("INSERT INTO dbo.Owners VALUES (1); INSERT INTO dbo.Items (Id, Code, OwnerId) VALUES (1, 0, 9), (2, -1, 1), (3, 500, NULL);");
+        Tables(", Extra INT NULL" + Rules + ", CONSTRAINT CK_Items_Extra CHECK (Extra > 0)");
+
+        var plan = (await DiffOperation.RunAsync(_provider, _ledger, SchemaDir, _db.Url, allowDestructive: false, checkRows: true)).Plan!;
+
+        Assert.Equal(
+            [("", 1L), ("CK_Items_Code", 2L), ("CK_Items_Extra", (long?)null), ("FK_Items_Owner", 1)],
+            plan.RowChecks!.Select(c => (c.Constraint ?? "", c.Violations)).Order());
+        Assert.StartsWith("Msg 207", plan.RowChecks!.Single(c => c.Constraint == "CK_Items_Extra").Reason);
+        Assert.Equal(PlanFingerprint.Compute(await DiffAsync()), PlanFingerprint.Compute(plan));
+
+        // What an apply left unchecked is counted by the next plan too.
+        Assert.False((await ApplyAsync()).Success);
+        var owed = (await DiffOperation.RunAsync(_provider, _ledger, SchemaDir, _db.Url, allowDestructive: false, checkRows: true)).Plan!;
+        Assert.Equal(
+            [("", 1), ("CK_Items_Code", 2), ("CK_Items_Extra", 0), ("FK_Items_Owner", 1)],
+            owed.RowChecks!.Select(c => (c.Constraint ?? "", c.Violations)).Order());
+    }
+
     public void Dispose()
     {
         _db.Dispose();

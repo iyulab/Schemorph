@@ -42,6 +42,15 @@ public interface IDatabaseProvider
     Task<CompareResult> CompareAsync(CompareRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Counts the rows that break each rule, in the order given. It only reads. A rule whose query fails — it needs a
+    /// column the plan has not added yet — is answered with the reason, and the others are still counted.
+    /// <paramref name="session"/> is the simulation the comparison read through, when there was one.
+    /// </summary>
+    Task<IReadOnlyList<RowCheck>> CountRowsAsync(
+        string connectionString, IReadOnlyList<RowRule> rules, IApplySession? session = null, CancellationToken cancellationToken = default)
+        => throw new UnsupportedByProviderException(Name, "counting the rows that break a rule");
+
+    /// <summary>
     /// Opens the apply-unit transaction boundary this provider's
     /// <see cref="ProviderCapabilities.Atomicity"/> promises, or null when it
     /// promises none (a <see cref="ApplyAtomicity.Partial"/> provider never
@@ -434,7 +443,14 @@ public sealed record CompareResult(
     IReadOnlyList<string>? ProgrammablesDroppedFirst = null,
     IReadOnlyDictionary<string, IReadOnlyList<string>>? ExclusionDependencies = null,
     IReadOnlyList<WithheldColumnDrop>? WithheldColumnDrops = null,
-    IReadOnlyList<OnlineStep>? OnlineSteps = null);
+    IReadOnlyList<OnlineStep>? OnlineSteps = null)
+{
+    /// <summary>
+    /// The constraints this comparison would have the engine check against rows already there. Always filled in, and never
+    /// run by the comparison: reading every row is what the caller asks for (<see cref="IDatabaseProvider.CountRowsAsync"/>).
+    /// </summary>
+    public IReadOnlyList<RowRule> RowRules { get; init; } = Array.Empty<RowRule>();
+}
 
 /// <summary>
 /// The columns of one table that the comparison kept instead of dropping.

@@ -167,6 +167,18 @@ public static class ReviewScriptRenderer
             sb.AppendLine(" */");
         }
 
+        if (plan.RowChecks is { } rowChecks)
+        {
+            sb.AppendLine();
+            sb.AppendLine("/* Counted when this document was made; not part of the planHash.");
+            foreach (var line in PlanRenderer.RowCheckLines(rowChecks))
+            {
+                // A query can hold a comment of its own, which would end this one.
+                sb.AppendLine($" * {Redaction.Redact(line).Replace("*/", "* /", StringComparison.Ordinal)}");
+            }
+            sb.AppendLine(" */");
+        }
+
         // Stage order is execution order (ADR-0002): declarative publish, then
         // re-definitions, then — only when the plan asks for it (ADR-0009) — the online
         // statements, after everything above has committed. A reviewer reads it in the

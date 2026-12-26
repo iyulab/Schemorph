@@ -48,7 +48,7 @@ public static class DiffOperation
         IDatabaseProvider provider, ILedgerStore ledger,
         string schemaDir, string connectionString, bool allowDestructive,
         CancellationToken cancellationToken = default, string? migrationsDir = null, string? preDir = null,
-        bool online = false)
+        bool online = false, bool checkRows = false)
     {
         // The online stage moves statements out of the apply's transaction (ADR-0009). A provider that
         // cannot plan it is refused up front — handing back a plan without the stage would let a reviewer
@@ -80,7 +80,9 @@ public static class DiffOperation
             {
                 // No way to plan as of after them here: the plan is the pre-stage alone, and the rest
                 // is computed on the run after it (see PreStageOnly).
-                return new DiffResult(PreStageOnly(provider, prePlan), Array.Empty<RawMessage>());
+                // It adds no rule of its own, so there is nothing to count yet.
+                return new DiffResult(
+                    PreStageOnly(provider, prePlan) with { RowChecks = checkRows ? [] : null }, Array.Empty<RawMessage>());
             }
             foreach (var script in prePlan.Pending)
             {
@@ -140,14 +142,26 @@ public static class DiffOperation
             ? Array.Empty<PlanMigration>()
             : (await new MigrationRunner(provider, ledger).PlanAsync(migrationsDir, connectionString, cancellationToken)).ForPlan;
 
-        return new DiffResult(
-            PlanBuilder.Build(compared with { Messages = messages }, allowDestructive,
-                redefinePlan.Pending.Select(p => p.ToPlanAction()).ToList(),
-                provider.Capabilities.PlanAtomicity) with
+        var plan = PlanBuilder.Build(compared with { Messages = messages }, allowDestructive,
+            redefinePlan.Pending.Select(p => p.ToPlanAction()).ToList(),
+            provider.Capabilities.PlanAtomicity) with
+        {
+            Migrations = migrations,
+            PreScripts = prePlan?.ForPlan ?? Array.Empty<PlanMigration>(),
+        };
+        if (checkRows)
+        {
+            // Only the rules this plan would have checked: a table whose change is withheld gets none of its own.
+            var planned = plan.Actions.Select(a => a.ObjectName).ToHashSet(StringComparer.Ordinal);
+            var rules = compared.RowRules.Where(r => planned.Contains(r.ObjectName)).ToList();
+            plan = plan with
             {
-                Migrations = migrations,
-                PreScripts = prePlan?.ForPlan ?? Array.Empty<PlanMigration>(),
-            },
+                RowChecks = rules.Count == 0 ? [] : await provider.CountRowsAsync(connectionString, rules, simulation, cancellationToken),
+            };
+        }
+
+        return new DiffResult(
+            plan,
             Array.Empty<RawMessage>(),
             UpdateScript: compared.UpdateScript);
     }

@@ -263,8 +263,15 @@ public sealed class SqlServerProvider : IDatabaseProvider
             TablesWithColumnChanges(result.Differences),
             ExclusionDependencies: ExclusionDependencies(result),
             WithheldColumnDrops: comparison.Withheld,
-            OnlineSteps: validation.Steps);
+            OnlineSteps: validation.Steps)
+        {
+            RowRules = validation.Rules,
+        };
     }
+
+    public Task<IReadOnlyList<RowCheck>> CountRowsAsync(
+        string connectionString, IReadOnlyList<RowRule> rules, IApplySession? session = null, CancellationToken cancellationToken = default)
+        => RowRules.CountAsync(connectionString, rules, cancellationToken);
 
     /// <summary>
     /// A comparison that, when asked to, keeps the columns the desired state no longer declares

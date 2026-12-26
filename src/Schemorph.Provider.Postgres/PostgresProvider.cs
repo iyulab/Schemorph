@@ -1,5 +1,6 @@
 using Npgsql;
 using Schemorph.Core.Ledger;
+using Schemorph.Core.Planning;
 using Schemorph.Core.Providers;
 using Schemorph.Provider.Postgres.Shadow;
 
@@ -113,8 +114,15 @@ public sealed class PostgresProvider : IDatabaseProvider
             request.DesiredState, request.ConnectionString, request.Session, cancellationToken, request.Online);
         return new CompareResult(compared.Changes, compared.Messages,
             compared.UpdateScript, compared.ChangeScripts, compared.TablesWithColumnChanges,
-            compared.ViewsDroppedFirst, OnlineSteps: compared.OnlineSteps);
+            compared.ViewsDroppedFirst, OnlineSteps: compared.OnlineSteps)
+        {
+            RowRules = RowRules.Of(TargetSchemaOf(request.ConnectionString), compared.Snapshots.Desired, compared.Snapshots.Live),
+        };
     }
+
+    public Task<IReadOnlyList<RowCheck>> CountRowsAsync(
+        string connectionString, IReadOnlyList<RowRule> rules, IApplySession? session = null, CancellationToken cancellationToken = default)
+        => RowRules.CountAsync(connectionString, TargetSchemaOf(connectionString), rules, session, cancellationToken);
 
     /// <summary>
     /// The schema is created here — on its OWN connection, committed, before the

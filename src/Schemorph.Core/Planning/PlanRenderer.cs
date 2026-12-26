@@ -64,6 +64,8 @@ public static class PlanRenderer
         // online stage, ADR-0009) — empty unless the plan was computed with the stage requested. They
         // also appear last in their object's `sql`; this list is what marks them as non-atomic. Bound by planHash.
         plan.Online,
+        // The rows that break the rules this plan adds — null unless asked for. Not part of the hash: rows change.
+        plan.RowChecks,
     };
 
     public static string ToJson(Plan plan) => JsonSerializer.Serialize(ToJsonModel(plan), JsonOptions);
@@ -117,6 +119,11 @@ public static class PlanRenderer
             }
         }
 
+        if (plan.RowChecks is { } rowChecks)
+        {
+            foreach (var line in RowCheckLines(rowChecks)) sb.AppendLine(line);
+        }
+
         if (!plan.HasChanges && (plan.Migrations.Count > 0 || plan.PreScripts.Count > 0))
         {
             sb.AppendLine($"  (apply this exact plan with --expect-plan {PlanFingerprint.Compute(plan)})");
@@ -128,6 +135,31 @@ public static class PlanRenderer
         }
 
         return sb.ToString().TrimEnd() + Environment.NewLine;
+    }
+
+    /// <summary>The row checks as text, one rule a line and the query under each that found rows.</summary>
+    internal static IEnumerable<string> RowCheckLines(IReadOnlyList<RowCheck> checks)
+    {
+        if (checks.Count == 0)
+        {
+            yield return "Row checks: the plan adds no CHECK or FOREIGN KEY to a table that already exists";
+            yield break;
+        }
+        var broken = checks.Count(c => c.Violations > 0);
+        var unknown = checks.Count(c => c.Violations is null);
+        yield return $"Row checks: {checks.Count} rule(s) on tables that already exist, {broken} broken by rows there now" +
+                     (unknown > 0 ? $", {unknown} not counted" : "");
+        foreach (var c in checks)
+        {
+            var rule = $"{c.ObjectName}  {c.Constraint ?? "(unnamed)"}";
+            yield return c.Violations switch
+            {
+                null => $"  ? {rule}  not counted: {c.Reason}",
+                0 => $"  + {rule}  0 rows",
+                var n => $"  ! {rule}  {n} row(s) break it",
+            };
+            if (c.Violations > 0) yield return $"      {c.Sql!.ReplaceLineEndings(" ")}";
+        }
     }
 
     private static string Marker(RiskLevel risk) => risk switch

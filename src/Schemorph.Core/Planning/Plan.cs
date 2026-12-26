@@ -129,6 +129,12 @@ public sealed record Plan(
     /// </summary>
     public IReadOnlyList<OnlineStep> Online { get; init; } = Online ?? Array.Empty<OnlineStep>();
 
+    /// <summary>
+    /// The rows that break the rules this plan adds; null when nobody asked for them to be counted, empty when they did
+    /// and the plan adds no such rule to a table that exists. Not bound by <see cref="PlanFingerprint"/>.
+    /// </summary>
+    public IReadOnlyList<RowCheck>? RowChecks { get; init; }
+
     /// <summary>Never null; an empty list means the script and the plan agree.</summary>
     public IReadOnlyList<PlanExclusion> Excluded { get; init; } = Excluded ?? Array.Empty<PlanExclusion>();
 
@@ -151,7 +157,7 @@ public sealed record Plan(
     /// additions (consumers must ignore unknown properties); the major version
     /// increments for breaking changes. Independent of the product version.
     /// </summary>
-    public const string CurrentFormatVersion = "1.12";   // 1.12: online[] — the post-commit statements, bound by planHash (1.11: pre[]; see docs/plan-format.md)
+    public const string CurrentFormatVersion = "1.13";   // 1.13: rowChecks (1.12: online[]; see docs/plan-format.md)
 
     public bool HasChanges => Actions.Count > 0;
 

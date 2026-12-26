@@ -1,5 +1,6 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
+using Schemorph.Core.Planning;
 using Schemorph.Core.Providers;
 
 namespace Schemorph.Provider.SqlServer;
@@ -35,6 +36,9 @@ internal static class ConstraintValidation
     internal sealed record Planned(
         IReadOnlyList<OnlineStep> Steps, IReadOnlyList<OnlineStep> OnCreate, IReadOnlyList<RawChange> Unreported)
     {
+        /// <summary>The rules behind <see cref="Steps"/>, each with the query that counts the rows breaking it.</summary>
+        public IReadOnlyList<RowRule> Rules { get; init; } = [];
+
         /// <summary>The changes the plan reports: the comparison's, and the tables where only a check is owed.</summary>
         public IReadOnlyList<RawChange> Changes(IReadOnlyList<RawChange> compared) =>
             Unreported.Count == 0 ? compared : [.. compared, .. Unreported];
@@ -62,6 +66,9 @@ internal static class ConstraintValidation
     internal sealed record Constraint(string Schema, string Table, string? Name, bool NoCheck)
     {
         public string TableName => $"{Schema}.{Table}";
+
+        /// <summary>The query that counts the rows breaking it; null for one read from the database, which has no declaration here.</summary>
+        public RowRule? Rule { get; init; }
     }
 
     public static Planned Plan(
@@ -99,17 +106,28 @@ internal static class ConstraintValidation
             .ToHashSet(ignoreCase);
         var owed = unchecked_.Where(c => !dropped.Contains($"{c.TableName}.{c.Name}") && Wanted(c));
 
-        var steps = added.Concat(owed)
+        var toCheck = added.Concat(owed).ToList();
+        var steps = toCheck
             .GroupBy(c => c.TableName, ignoreCase)
             .Select(g => new OnlineStep(g.Key, Statement(g.First(), g.Select(c => c.Name))))
             .ToList();
 
         var created = changes.Where(c => c is { Operation: "Add", ObjectType: "Table" }).Select(c => c.ObjectName).ToHashSet(ignoreCase);
+        // By declaration. An unnamed one stands for every unnamed one of its table: which of them is new cannot be told.
+        // Each carries its table's name as the change does, which can differ in case from the file's.
+        string Reported(string table) => changes.Select(c => c.ObjectName).FirstOrDefault(n => ignoreCase.Equals(n, table)) ?? table;
+        var rules = toCheck.Where(c => !created.Contains(c.TableName))
+            .SelectMany(c => byTable[c.TableName].Where(d => c.Name is null ? d.Name is null : ignoreCase.Equals(d.Name, c.Name))
+                .Select(d => d.Rule).OfType<RowRule>().Select(r => r with { ObjectName = Reported(c.TableName) }))
+            .Distinct().ToList();
         var reported = changes.Select(c => c.ObjectName).ToHashSet(ignoreCase);
         return new Planned(
             steps.Where(s => !created.Contains(s.ObjectName)).ToList(),
             steps.Where(s => created.Contains(s.ObjectName)).ToList(),
-            steps.Where(s => !reported.Contains(s.ObjectName)).Select(s => new RawChange("Change", "Table", s.ObjectName)).ToList());
+            steps.Where(s => !reported.Contains(s.ObjectName)).Select(s => new RawChange("Change", "Table", s.ObjectName)).ToList())
+        {
+            Rules = rules,
+        };
     }
 
     private static string Statement(Constraint table, IEnumerable<string?> names)
@@ -150,23 +168,51 @@ internal static class ConstraintValidation
         bool Disabled(Constraint c) => disabled.Any(d =>
             $"{d.Table.Schema}.{d.Table.Table}".Equals(c.TableName, StringComparison.OrdinalIgnoreCase)
             && (d.All || (c.Name is not null && d.Names.Contains(c.Name, StringComparer.OrdinalIgnoreCase))));
-        return statements.SelectMany(AddedBy).Select(c => Disabled(c) ? c with { NoCheck = true } : c).ToList();
+        var keys = statements.SelectMany(PrimaryKeyOf).ToLookup(k => k.Table, k => k.Columns, StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<string>? KeyOf(SchemaObjectName name) => keys[$"{TableOf(name).Schema}.{TableOf(name).Table}"].FirstOrDefault();
+        return statements.SelectMany(s => ConstraintsOf(s).Select(c => new Constraint(c.Schema, c.Table, c.Definition.ConstraintIdentifier?.Value, c.NoCheck)
+            {
+                Rule = RowRules.Of(c.Schema, c.Table, c.Definition, c.Column, KeyOf),
+            }))
+            .Select(c => Disabled(c) ? c with { NoCheck = true } : c).ToList();
     }
 
-    private static IEnumerable<Constraint> AddedBy(TSqlStatement statement)
+    private static IEnumerable<Constraint> AddedBy(TSqlStatement statement) =>
+        ConstraintsOf(statement).Select(c => new Constraint(c.Schema, c.Table, c.Definition.ConstraintIdentifier?.Value, c.NoCheck));
+
+    private static TableDefinition? DefinitionOf(TSqlStatement statement, out SchemaObjectName? name)
     {
-        var (name, definition, noCheck) = statement switch
+        (name, var definition) = statement switch
         {
-            CreateTableStatement create => (create.SchemaObjectName, create.Definition, false),
-            AlterTableAddTableElementStatement add =>
-                (add.SchemaObjectName, add.Definition, add.ExistingRowsCheckEnforcement == ConstraintEnforcement.NoCheck),
-            _ => (null, null, false),
+            CreateTableStatement create => (create.SchemaObjectName, create.Definition),
+            AlterTableAddTableElementStatement add => (add.SchemaObjectName, add.Definition),
+            _ => (null, null),
         };
-        if (name is null || definition is null) return [];
+        return definition;
+    }
+
+    private static IEnumerable<(string Table, IReadOnlyList<string> Columns)> PrimaryKeyOf(TSqlStatement statement)
+    {
+        if (DefinitionOf(statement, out var name) is not { } definition || name is null) return [];
+        var table = $"{TableOf(name).Schema}.{TableOf(name).Table}";
+        return definition.TableConstraints.OfType<UniqueConstraintDefinition>().Where(k => k.IsPrimaryKey)
+            .Select(k => (table, (IReadOnlyList<string>)k.Columns.Select(c => c.Column.MultiPartIdentifier.Identifiers[^1].Value).ToList()))
+            .Concat(definition.ColumnDefinitions
+                .Where(c => c.Constraints.OfType<UniqueConstraintDefinition>().Any(k => k.IsPrimaryKey))
+                .Select(c => (table, (IReadOnlyList<string>)[c.ColumnIdentifier.Value])));
+    }
+
+    /// <summary>The CHECK and FOREIGN KEY constraints a statement adds; the column is the one an inline constraint is written on.</summary>
+    private static IEnumerable<(string Schema, string Table, ConstraintDefinition Definition, string? Column, bool NoCheck)> ConstraintsOf(
+        TSqlStatement statement)
+    {
+        if (DefinitionOf(statement, out var name) is not { } definition || name is null) return [];
+        var noCheck = statement is AlterTableAddTableElementStatement { ExistingRowsCheckEnforcement: ConstraintEnforcement.NoCheck };
         var (schema, table) = TableOf(name);
-        return definition.TableConstraints.Concat(definition.ColumnDefinitions.SelectMany(c => c.Constraints))
-            .Where(c => c is CheckConstraintDefinition or ForeignKeyConstraintDefinition)
-            .Select(c => new Constraint(schema, table, c.ConstraintIdentifier?.Value, noCheck));
+        return definition.TableConstraints.Select(c => (Definition: c, Column: (string?)null))
+            .Concat(definition.ColumnDefinitions.SelectMany(c => c.Constraints.Select(k => (Definition: k, Column: (string?)c.ColumnIdentifier.Value))))
+            .Where(c => c.Definition is CheckConstraintDefinition or ForeignKeyConstraintDefinition)
+            .Select(c => (schema, table, c.Definition, c.Column, noCheck));
     }
 
     /// <summary>

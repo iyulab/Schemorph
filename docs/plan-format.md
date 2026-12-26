@@ -19,10 +19,11 @@ independent of the product version:
 - **Major** increments are breaking changes to existing properties. These are
   rare and deliberate.
 
-Current version: **`1.12`**.
+Current version: **`1.13`**.
 
 | Version | Change |
 |---|---|
+| `1.13` | Adds `rowChecks` (additive) — the rows that break each CHECK and FOREIGN KEY the plan adds to a table that already exists, counted when the plan was computed. `null` unless the counting was asked for (`diff --check-rows`, MCP `checkRows`). **`planHash` is unchanged**: the counts describe the data, not what the apply executes |
 | `1.12` | Adds `online[]` (additive) — the statements of the **online stage**, which an apply run with the online option executes **after** the transactional stages have committed, each on its own and outside any transaction: each has `objectName` and `sql`, in the order they run. Empty unless the plan was computed with the option. The statements also appear, last, in their object's `changes[].sql`; `online[]` is what marks them as not part of the atomic apply. **`planHash` binds them** (tagged `online`); a plan computed without the option hashes exactly as under 1.11, and a hash from a `diff` given the option only gates an apply given it too |
 | `1.11` | Adds `pre[]` (additive) — the pre-stage scripts the apply would run **before** the declarative stage, by `fileName` and `checksum`, in run order. The plan's changes are computed as of after them where the provider can (PostgreSQL); where it cannot (SQL Server — the engine compares on a connection of its own), the plan is the pre-stage alone, with no changes and `SCHEMORPH014`, and the next `diff` plans the rest. **`planHash` binds them** (tagged by stage: the same file as a pre-stage script and as a migration hashes differently). A plan with none hashes exactly as under 1.10 |
 | `1.10` | Adds `migrations[]` (additive) — the versioned migrations the apply would run after the declarative stage, by `fileName` and `checksum` (SHA-256 of the file text with LF line ends, the value the history ledger records). Present when `diff` or `apply` is given a migrations directory; empty otherwise and when none is pending. **`planHash` binds them**: a migration edited or added after review moves the hash, so `apply --expect-plan` refuses it (`plan_mismatch`) instead of running unreviewed SQL. A plan with no pending migrations hashes exactly as under 1.9, so a hash captured then still matches. An apply that runs migrations must be gated on a hash from a `diff` given the same directory |
@@ -41,7 +42,7 @@ Current version: **`1.12`**.
 
 ```json
 {
-  "formatVersion": "1.12",
+  "formatVersion": "1.13",
   "planHash": "bd270dd7f6ba…(64 hex)",
   "atomicity": "partial",
   "hasChanges": true,
@@ -73,7 +74,8 @@ Current version: **`1.12`**.
   "excluded": [],
   "migrations": [],
   "pre": [],
-  "online": []
+  "online": [],
+  "rowChecks": null
 }
 ```
 
@@ -104,6 +106,13 @@ Current version: **`1.12`**.
 | `online` | array | The online stage's statements, in run order (since 1.12): statements an apply run with the online option executes after the transactional stages have committed, each on its own — a concurrent index build, the validation of a constraint the transactional script added `NOT VALID`. On SQL Server, whose engine has no other form, the check of the rows already in a table against a CHECK or FOREIGN KEY is listed here without the option; the other statements are there only when the plan was computed with it. **Not atomic**: if one fails, the earlier stages stay committed. **Bound by `planHash`** |
 | `online[].objectName` | string | The object whose change the statement is part of (a `changes[].objectName`) |
 | `online[].sql` | string | The statement, exactly as it runs. One entry can be a short transaction of its own (`BEGIN; … COMMIT;`, several statements): the one that makes a partitioned table's index and attaches the indexes built before it |
+| `rowChecks` | array? | The rows that break the rules this plan adds (since 1.13). `null` when nobody asked for them to be counted; empty when someone did and the plan adds no CHECK or FOREIGN KEY to a table that already exists. One entry per rule the engine will check against rows already there — also one an earlier apply added and left unchecked. A constraint declared unchecked (`NOT VALID`, `WITH NOCHECK`) has none. The rows are those of that moment: after the pending `pre` scripts on PostgreSQL, before the `migrations`. Excluded from `planHash` |
+| `rowChecks[].objectName` | string | The table (a `changes[].objectName`) |
+| `rowChecks[].constraint` | string? | The constraint's name; `null` when the file does not name it (SQL Server) |
+| `rowChecks[].kind` | string | `check` \| `foreignKey` |
+| `rowChecks[].violations` | int? | How many rows break the rule. `null` when they could not be counted — not the same as `0` |
+| `rowChecks[].sql` | string? | The query that counted them. Replace the `COUNT` with columns to see the rows |
+| `rowChecks[].reason` | string? | Why they could not be counted: most often the rule reads a column this plan adds, which is not there yet. `null` when they were |
 | `excluded[].objectName` | string | The object's name, as in `changes[].objectName` |
 | `excluded[].reason` | string | Why it does not execute, in the reviewer's terms — what the tool does with the object, not which branch dropped it |
 | `excluded[].statements` | string? | The withheld statements, when only part of the object's change is withheld (since 1.9). The object is then usually also in `changes`, so its name alone no longer says which of its statements do not run. A provider that keeps a dropped column out of the comparison (SQL Server) reports the drop here too: the update script is that of the comparison with the column kept, so the statement is in no other field, and the object is in `changes` only if something else in it changes. It can hold more than one statement: what only the kept column uses (its alias type, the sequence a default draws from, the function a computed column calls) cannot be dropped while the column stays, so their drops are reported with the column's. `null` when the whole object is excluded |

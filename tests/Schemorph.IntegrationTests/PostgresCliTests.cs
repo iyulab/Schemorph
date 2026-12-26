@@ -133,6 +133,34 @@ public sealed class PostgresCliTests : IDisposable
     }
 
     [SkippableFact]
+    public void The_rows_that_break_an_added_rule_are_counted_only_when_asked()
+    {
+        Skip.If(ServerUrl is null, "SCHEMORPH_PG_TEST_URL is not set; Postgres CLI tests need a live server.");
+
+        var schemaDir = Directory.CreateDirectory(Path.Combine(_dir, "schema")).FullName;
+        var migrationsDir = Directory.CreateDirectory(Path.Combine(_dir, "migrations")).FullName;
+        var table = Path.Combine(schemaDir, "Notes.sql");
+        File.WriteAllText(table, $"""CREATE TABLE "{_schema}"."Notes" ("Id" integer PRIMARY KEY);""");
+        File.WriteAllText(Path.Combine(migrationsDir, "V1__seed.sql"), $"""INSERT INTO "{_schema}"."Notes" VALUES (-1), (-2), (3);""");
+        Assert.Equal(0, Run($"apply --desired \"{schemaDir}\" --migrations \"{migrationsDir}\"", Url()).ExitCode);
+        File.WriteAllText(table, $"""CREATE TABLE "{_schema}"."Notes" ("Id" integer PRIMARY KEY, CONSTRAINT positive CHECK ("Id" > 0));""");
+
+        var plain = JsonDocument.Parse(Run($"diff --desired \"{schemaDir}\"", Url()).StdOut).RootElement;
+        var asked = Run($"diff --desired \"{schemaDir}\" --check-rows", Url());
+
+        Assert.Equal(2, asked.ExitCode);
+        var plan = JsonDocument.Parse(asked.StdOut).RootElement;
+        var check = Assert.Single(plan.GetProperty("rowChecks").EnumerateArray());
+        Assert.Equal(("Notes", "positive", 2L),
+            (check.GetProperty("objectName").GetString(), check.GetProperty("constraint").GetString(), check.GetProperty("violations").GetInt64()));
+        Assert.Equal(JsonValueKind.Null, plain.GetProperty("rowChecks").ValueKind);
+        Assert.Equal(plain.GetProperty("planHash").GetString(), plan.GetProperty("planHash").GetString());
+        Assert.Contains("2 row(s) break it", Run($"diff --desired \"{schemaDir}\" --check-rows --format sql", Url()).StdOut);
+        // An apply does not take the option.
+        Assert.Equal(1, Run($"apply --desired \"{schemaDir}\" --check-rows", Url()).ExitCode);
+    }
+
+    [SkippableFact]
     public void An_engine_error_during_diff_carries_its_code_and_translation()
     {
         Skip.If(ServerUrl is null, "SCHEMORPH_PG_TEST_URL is not set; Postgres CLI tests need a live server.");

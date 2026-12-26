@@ -42,6 +42,7 @@ internal sealed class SchemorphTools
         [Description("Optional directory of versioned migration scripts — pending ones join the plan and its planHash; pass the same directory to schemorph_apply")] string? migrationsDir = null,
         [Description("Optional directory of pre-stage scripts (V####__description.sql) that run once before the declarative stage — a rename the desired state cannot express; the plan is computed as of after the pending ones. Pass the same directory to every verb")] string? preDir = null,
         [Description("Plan the online stage: concurrent index builds and constraint validation move out of the transactional script into the plan's online[], which an apply given online=true runs after the commit, each statement on its own (not atomic). The planHash covers them — pass online=true to schemorph_apply too. PostgreSQL only")] bool online = false,
+        [Description("Count the rows that break each CHECK and FOREIGN KEY the plan adds to a table that already exists, into rowChecks[{objectName, constraint, kind, violations, sql, reason}]. Reads those tables in full. A rule with violations fails the apply unless a migration in it corrects the rows first. Not part of the planHash")] bool checkRows = false,
         CancellationToken cancellationToken = default)
     {
         if (ResolveUrl() is not { } url)
@@ -68,7 +69,7 @@ internal sealed class SchemorphTools
         {
             var (provider, ledger) = ProviderSelection.Current;
             var result = await DiffOperation.RunAsync(
-                provider, ledger, schemaDir, url, allowDestructive, cancellationToken, migrationsDir, preDir, online);
+                provider, ledger, schemaDir, url, allowDestructive, cancellationToken, migrationsDir, preDir, online, checkRows);
             if (!result.Success)
             {
                 var badState = result.Stage == DiffOperation.FailureStage.DesiredState;

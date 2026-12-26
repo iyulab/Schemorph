@@ -26,7 +26,7 @@ internal static class CliManifest
     // 1.8: --pre on diff, apply and status (pre-stage scripts), and exit code 2 on apply —
     // only the pre-stage ran, the rest is planned on the next run.
     // All additive; consumers ignore properties they do not know.
-    public const string ManifestVersion = "1.8";
+    public const string ManifestVersion = "1.9";
 
     /// <summary>
     /// Every verb with its options and exit codes — the manifest's <c>verbs</c>, and the one list
@@ -59,6 +59,7 @@ internal static class CliManifest
                 new { flag = "--migrations", value = "dir", required = false, description = "Versioned migration scripts; the pending ones join the plan (name + checksum) and its planHash. Pass the same directory to apply." },
                 new { flag = "--pre", value = "dir", required = false, description = "Pre-stage scripts (V####__description.sql), run once before the declarative stage; the plan is computed as of after the pending ones, which join it (pre[]) and its planHash. Pass the same directory to apply." },
                 new { flag = "--online", value = (string?)null, required = false, description = "Plan the online stage: concurrent index builds and constraint validation move out of the transactional script into online[], which runs after the commit, each statement on its own (not atomic). Covered by planHash; pass --online to apply too. PostgreSQL only." },
+                new { flag = "--check-rows", value = (string?)null, required = false, description = "Count the rows that break each CHECK and FOREIGN KEY the plan adds to a table that already exists (rowChecks[]). Reads those tables in full. Not part of planHash; the exit code does not change." },
                 new { flag = "--format", value = "json|text|sql", required = false, description = "Output form; json is the plan format (docs/plan-format.md); sql is the human-review document (read-only, planHash in its header)." },
             },
             exitCodes = new[] { 0, 1, 2 },

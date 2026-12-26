@@ -5,6 +5,15 @@ minor versions may adjust behaviour where it was wrong. Machine contracts (the p
 format, the error envelope, exit codes, the CLI manifest) are versioned separately and
 change **additively**: consumers must ignore properties they do not know.
 
+## Unreleased
+
+### Added
+
+- **`diff --check-rows`** (MCP: `checkRows`) counts the rows that break each CHECK and FOREIGN KEY the plan adds to a table that
+  already exists, all of them at once, with the query that finds them. An apply stops at the first such rule. It is opt-in
+  because it reads those tables in full; without it `diff` still reads no data. The counts are in `rowChecks` (plan format
+  `1.13`), the text output and the review document; `planHash` and the exit code do not depend on them. CLI manifest `1.9`.
+
 ## 0.35.0 — 2026-12-26
 
 ### Fixed
